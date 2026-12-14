@@ -1,83 +1,107 @@
-# SpinalHDL Base Project
+# BaiyulanCanteenDeliciousMinicpu
 
-This repository is a base project to help Spinal users set-up project without knowledge about Scala and SBT.
+用 [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) 写的 miniCPU 课程项目。
 
+目前完成的是一个**斐波那契数计算器**，用来演示 SpinalHDL 和 FPGA 综合流程，目标板是 EGo1 开发板（Xilinx Artix-7 `xc7a35tcsg324-1`）。CPU 本体还在开发中。
 
-## If it is your are learning SpinalHDL
+## 目录结构
 
-You can follow the tutorial on the [Getting Started](https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Getting%20Started/index.html) page.
-
-More specifically:
-
-* instructions to install tools can be found on the [Install and setup](https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Getting%20Started/Install%20and%20setup.html#install-and-setup) page
-* instructions to get this repository locally are available in the [Create a SpinalHDL project](https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Getting%20Started/Install%20and%20setup.html#create-a-spinalhdl-project) section.
-
-
-### TL;DR Things have already been set up in my environment, how do I run things to try SpinalHDL?
-
-Once in the `SpinalTemplateSbt` directory, when tools are installed, the commands below can be run to use `sbt`.
-
-```sh
-// To generate the Verilog from the example
-sbt "runMain projectname.MyTopLevelVerilog"
-
-// To generate the VHDL from the example
-sbt "runMain projectname.MyTopLevelVhdl"
-
-// To run the testbench
-sbt "runMain projectname.MyTopLevelSim"
+```
+hw/
+├── spinal/
+│   ├── fibcalculator/        斐波那契计算器
+│   │   ├── FibCalculator.scala      计算器本体
+│   │   ├── FibModel.scala           参考模型（仿真用）
+│   │   ├── FibCalculatorSim.scala   计算器仿真
+│   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
+│   │   └── FibTopSim.scala          板级顶层仿真
+│   └── initial/              SpinalHDL 模板自带的示例，留作参考
+├── vivado/fibcalculator/     上板用的文件
+│   ├── FibTop.xdc                   EGo1 引脚约束
+│   ├── FibTop_tb.v                  Vivado 仿真用的 Verilog testbench
+│   ├── build.tcl                    命令行综合、实现、生成比特流
+│   └── program.tcl                  命令行下载到板子
+└── gen/                      生成的 Verilog（不提交）
 ```
 
-* The example hardware description is into `hw/spinal/projectname/MyTopLevel.scala`
-* The testbench is into `hw/spinal/projectname/MyTopLevelSim.scala`
+`hw/spinal/` 下每个文件夹是一个独立的 sbt 子项目，名字和文件夹名、Scala 的 package 名相同。
 
-When you really start working with SpinalHDL, it is recommended (both for comfort and efficiency) to use an IDE, see the [Getting started](https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Getting%20Started/index.html).
+## 环境
 
+| 工具 | 用途 |
+|---|---|
+| JDK（本地用 17）和 [sbt](https://www.scala-sbt.org/) | 编译 SpinalHDL、生成 Verilog |
+| [Verilator](https://www.veripool.org/verilator/) | SpinalHDL 仿真 |
+| Vivado | 综合、实现、下载到板子 |
+| GTKWave 或 Surfer（可选） | 看仿真波形 |
 
-## If you want to create a new project from this template
+仓库里也有 mill 的配置 `build.sc`，但平时用的是 sbt。
 
-### Change project name
+## 斐波那契计算器
 
-You might want to change the project name, which is currently `projectname`. To do so (let's say your actual project name is `myproject`; it must be all lowercase with no separators):
+```
+num ──(8 位)──▶ ┌───────────────┐ ──(32 位)──▶ fibresult
+                │ FibCalculator │ ──────────▶ done
+                └───────────────┘
+```
 
-* Update `build.sbt` and/or `build.sc` by replacing `projectname` by the name of your project `myproject` (1 occurrence in each file). The better is to replace in both (it will always work), but in some contexts you can keep only one of these two files:
-    * If you are sure all people only use `sbt`, you can replace only in `build.sbt` and remove `build.sc`
-    * If you are sure all people only use `mill`, you can replace only in `build.sc` and remove `build.sbt`
-    * Replace in both files for open-source project.
-* Put all your scala files into `hw/spinal/myproject/` (remove the unused `hw/spinal/projectname/` folder)
-* Start all your scala files with `package myproject`
+- 每个时钟周期向前算一项，`fibresult` 最终等于 fib(`num`)，此时 `done` 为高。
+- `num` 变大时，从当前结果继续往后算；`num` 变小时，从 0 重新开始。
+- 结果是 32 位，fib(47) = `0xB11924E1` 是最后一个不溢出的值，更大的 `num` 得到的是对 2³² 取模的结果。
 
-
-### Change project structure
-
-You can change the project structure as you want. The only restrictions (from Scala environment) are (let's say your actual project name is `myproject`):
-
-* you must have a `myproject` folder and files in it must start with `package myproject`
-* if you have a file in a subfolder `myproject/somepackage/MyElement.scala` it must start with `package myproject.somepackage`.
-* `sbt` and `mill` must be run right in the folder containing their configurations (recommended to not move these files)
-
-Once the project structure is modified, update configurations:
-
-* In `build.sbt` and/or `build.sc` (see above) replace `/ "hw" / "spinal"` by the new path to the folder containing the `myproject` folder.
-* In the spinal configuration file (if you kept it, by default it is in `projectname/Config.scala`) change the path in `targetDirectory = "hw/gen"` to the directory where you want generated files to be written. If you don't use a config or if it doesn't contain this element, generated files will be written in the root directory.
-
-
-### Update this README
-
-Of course you can replace/modify this file to help people with your own project!
-
-
-## Mill Support (Experimental)
-
-The [Mill build tool](https://com-lihaoyi.github.io/mill) can be installed and used instead of `sbt`.
+### 仿真
 
 ```sh
-// To generate the Verilog from the example
-mill projectname.runMain projectname.MyTopLevelVerilog
-
-// To generate the VHDL from the example
-mill projectname.runMain projectname.MyTopLevelVhdl
-
-// To run the testbench
-mill projectname.runMain projectname.MyTopLevelSim
+sbt "fibcalculator/runMain fibcalculator.FibCalculatorSim"   # 计算器本体，和 FibModel 逐周期比对
+sbt "fibcalculator/runMain fibcalculator.FibTopSim"          # 板级顶层：数码管扫描、LED、慢速模式
 ```
+
+波形保存在 `simWorkspace/<模块名>/test/wave.fst`。
+
+### 生成 Verilog
+
+```sh
+sbt "fibcalculator/runMain fibcalculator.FibTopVerilog"      # → hw/gen/fibcalculator/FibTop.v
+```
+
+## 上板（EGo1）
+
+### 用 Vivado 图形界面
+
+1. 新建 **RTL Project**，器件选 `xc7a35tcsg324-1`。
+2. Design Sources 加入 `hw/gen/fibcalculator/FibTop.v`，Constraints 加入 `hw/vivado/fibcalculator/FibTop.xdc`。
+3. 依次运行 Run Synthesis → Run Implementation → Generate Bitstream。
+4. Open Hardware Manager → Open Target → Auto Connect → Program Device。
+
+在 Vivado 里仿真：把 `FibTop_tb.v` 加到 **Simulation Sources**，运行 Run Behavioral Simulation，再点 **Run All**，Tcl Console 会打印 `FibTop_tb PASSED`。
+
+改了 Scala 代码后，要重新生成 Verilog。如果建工程时勾选了"复制源文件到工程"，还要在 Vivado 里重新添加 `FibTop.v`。
+
+### 用命令行
+
+```sh
+vivado -mode batch -source hw/vivado/fibcalculator/build.tcl     # 输出在 hw/vivado/fibcalculator/build/
+vivado -mode batch -source hw/vivado/fibcalculator/program.tcl   # 下载 FibTop.bit
+```
+
+`build.tcl` 会输出时序报告和资源报告；如果时序不满足（WNS < 0），脚本会直接报错退出。它还会生成 `FibTop.bin`，可以烧进板载 SPI Flash，这样掉电后程序也不会丢。
+
+### 板上操作
+
+| 板上资源 | 作用 |
+|---|---|
+| 拨码开关 SW7–SW0 | 输入 `num`（SW0 是最低位） |
+| 8 位数码管 | 十六进制显示 fib(`num`) |
+| LED 0–7 | 显示 `num` |
+| LED 15 | `done` |
+| DIP 开关第 1 位 | 慢速模式：每秒只算 4 步，能看到数字逐项递推 |
+
+没有用复位键：下载比特流时寄存器就带有初值，而且 `num` 变小时计算器会自动从头开始。
+
+验证用的数值：
+
+| SW7–SW0 | num | 数码管显示 |
+|---|---|---|
+| `00001010` | 10 | `00000037` |
+| `00010100` | 20 | `00001A6D` |
+| `00101111` | 47 | `B11924E1` |
