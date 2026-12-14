@@ -22,6 +22,9 @@ hw/
 │   ├── build.tcl                    命令行综合、实现、生成比特流
 │   └── program.tcl                  命令行下载到板子
 └── gen/                      生成的 Verilog（不提交）
+reference/
+├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
+└── Ego1_UserManual_v2.2.pdf  EGo1 用户手册
 ```
 
 `hw/spinal/` 下每个文件夹是一个独立的 sbt 子项目，名字和文件夹名、Scala 的 package 名相同。
@@ -90,7 +93,7 @@ vivado -mode batch -source hw/vivado/fibcalculator/program.tcl   # 下载 FibTop
 
 | 板上资源 | 作用 |
 |---|---|
-| 拨码开关 SW7–SW0 | 输入 `num`（SW0 是最低位） |
+| 8 个拨码开关 | 输入 `num`，位序和官方 EGo1.xdc 一致：`sw[0]`（P5 引脚）是最低位 |
 | 8 位数码管 | 十六进制显示 fib(`num`) |
 | LED 0–7 | 显示 `num` |
 | LED 15 | `done` |
@@ -100,7 +103,7 @@ vivado -mode batch -source hw/vivado/fibcalculator/program.tcl   # 下载 FibTop
 
 验证用的数值：
 
-| SW7–SW0 | num | 数码管显示 |
+| 开关 `sw[7]`…`sw[0]` | num | 数码管显示 |
 |---|---|---|
 | `00001010` | 10 | `00000037` |
 | `00010100` | 20 | `00001A6D` |

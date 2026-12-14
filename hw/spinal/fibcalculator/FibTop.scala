@@ -5,7 +5,7 @@ import spinal.lib._
 
 // Board top level for the EGo1 (xc7a35tcsg324-1). Pins are in hw/vivado/fibcalculator/FibTop.xdc.
 //
-//   sw[7:0]  slide switches SW0..SW7  -> num
+//   sw[7:0]  slide switches -> num, bit order of the official EGo1.xdc (sw[0] = pin P5)
 //   slow     DIP switch 1             -> when on, the calculator takes one step every slowDiv
 //                                        cycles (4 per second at 100 MHz), so the counting is visible
 //   led[7:0]                          <- num
