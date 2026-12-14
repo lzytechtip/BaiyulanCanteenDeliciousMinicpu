@@ -45,3 +45,9 @@ bin/
 simWorkspace/
 tmp/
 null
+
+# Vivado
+hw/vivado/*/build/
+.Xil/
+vivado*.jou
+vivado*.str
