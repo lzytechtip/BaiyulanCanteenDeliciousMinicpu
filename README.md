@@ -101,12 +101,14 @@
 
 ### A 线：CPU 核
 
+[流水线设计、逐周期示例和复跑命令](hw/spinal/minicpu/README.md)。保留已上板的 `Core()` 作为默认核。A2 和 A3 使用独立的 `PipelineCore`，沿用 CoreIo，访存在 MEM 级，提交在 WB 级。扩展模式支持课程第 3.1 节的 37 条指令。
+
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A0. 契约 | 和 B 线一起定 Core 接口 | ✅ |
 | A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 已上板 |
-| A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | ⏳ |
-| A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | ⏳ |
+| A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | 仿真通过，未上板 |
+| A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | 仿真通过，未上板 |
 | A4. 扩展指令集 | M（乘除法）、Zicsr（CSR 和中断，B 线的外设会用到）…… | 🍰 |
 
 ### B 线：向单片机迈进
@@ -144,6 +146,9 @@ hw/
 │   ├── minicpu/              A 线：CPU 核
 │   │   ├── CoreBus.scala            两条线的契约：Core 的端口、复位 PC、停机字
 │   │   ├── Core.scala               单周期 CPU 核（13 条指令）
+│   │   ├── PipelineCore.scala       五级流水线，支持基础和扩展两种配置
+│   │   ├── Decode.scala             流水线译码和操作数选择
+│   │   ├── LoadStore.scala          小端字节通道、掩码和加载扩展
 │   │   ├── Alu.scala                ALU
 │   │   ├── AluFormal.scala          ALU 形式化验证
 │   │   ├── CoreModel.scala          参考模型：Scala 写的指令集模拟器
