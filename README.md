@@ -2,7 +2,9 @@
 
 用 [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) 从零写一颗 **miniCPU**，跑在 EGo1 开发板（Xilinx Artix-7 `xc7a35tcsg324-1`）上。
 
-热身项目**斐波那契计算器**已经上板跑通：SpinalHDL → Verilog → Vivado → EGo1，整条工具链都打通了。接下来全力攻 CPU。
+热身项目**斐波那契计算器**已经上板跑通：SpinalHDL → Verilog → Vivado → EGo1，整条工具链都打通了。
+
+**第一个里程碑 M1 已经达成**：我们自己的单周期 CPU 在 EGo1 上运行 GCC 汇编的斐波那契程序，拨开关，数码管上就显示结果。
 
 ## 愿景
 
@@ -102,7 +104,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A0. 契约 | 和 B 线一起定 Core 接口 | ✅ |
-| A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 仿真通过 |
+| A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 已上板 |
 | A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | ⏳ |
 | A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | ⏳ |
 | A4. 扩展指令集 | M（乘除法）、Zicsr（CSR 和中断，B 线的外设会用到）…… | 🍰 |
@@ -112,7 +114,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
-| B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 仿真通过 |
+| B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
 | B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | 🍰 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
@@ -121,7 +123,7 @@
 
 | 里程碑 | 需要 | 效果 |
 |---|---|---|
-| M1. 第一次上板 | A1 + B1 | 用 13 条基础指令写、GCC 汇编的斐波那契程序在 EGo1 上运行，开关输入，数码管显示。🚧 仿真已通过，等 Vivado 上板 |
+| M1. 第一次上板 | A1 + B1 | 用 13 条基础指令写、GCC 汇编的斐波那契程序在 EGo1 上运行，开关输入，数码管显示。✅ 已上板跑通 |
 | M2. 跑 C 程序 | A3 + B2 | GCC 编译的 C 程序通过串口下载到流水线 CPU 上运行 |
 | M3. 白玉兰电脑 | A4 + B4 | 终极饼 |
 
