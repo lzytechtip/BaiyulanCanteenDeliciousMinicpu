@@ -34,7 +34,8 @@ class CoreModel(
     program: Seq[BigInt],
     unsupportedAsNop: Boolean = false,
     extended: Boolean = false,
-    initial: Map[Int, Long] = Map.empty
+    initial: Map[Int, Long] = Map.empty,
+    machine: Boolean = false
 ) {
   import CoreModel._
 
@@ -51,7 +52,7 @@ class CoreModel(
     val index = pc / 4
     if (index >= program.size) throw new CoreModelError(f"pc 0x$pc%08x is past the end of the program")
     val inst = program(index.toInt).toLong
-    val d = decode(inst, extended) match {
+    val d = decode(inst, extended, machine) match {
       case Some(d)                  => d
       case None if unsupportedAsNop => Decoded("unsupported", 0, 0, 0, 0)
       case None =>
@@ -76,6 +77,8 @@ class CoreModel(
     }
     var mask = 0
     d.name match {
+      case name if MulDivModel.names.contains(name) =>
+        result = Some(MulDivModel(MulDivModel.names.indexOf(name), a, b))
       case "add"            => result = Some(u32(a + b))
       case "sub"            => result = Some(u32(a - b))
       case "and"            => result = Some(a & b)
@@ -152,7 +155,7 @@ object CoreModel {
   def signed(x: Long): Long = if (x >= 0x80000000L) x - (1L << 32) else x
 
   // Decodes a supported instruction or the halt word; None for anything else.
-  def decode(inst: Long, extended: Boolean = false): Option[Decoded] = {
+  def decode(inst: Long, extended: Boolean = false, machine: Boolean = false): Option[Decoded] = {
     def bits(hi: Int, lo: Int): Long = (inst >> lo) & ((1L << (hi - lo + 1)) - 1)
     def signExtend(value: Long, width: Int): Long =
       if ((value >> (width - 1)) == 1) value - (1L << width) else value
@@ -174,38 +177,39 @@ object CoreModel {
 
     if (inst == CoreBus.haltWord) return Some(Decoded("halt", 0, 0, 0, 0))
     (opcode, funct3, funct7) match {
-      case (0x33, 0, 0x00)  => rType("add")
-      case (0x33, 0, 0x20)  => rType("sub")
-      case (0x33, 7, 0x00)  => rType("and")
-      case (0x33, 6, 0x00)  => rType("or")
-      case (0x33, 2, 0x00)  => rType("slt")
-      case (0x13, 0, _)     => iType("addi")
-      case (0x13, 7, _)     => iType("andi")
-      case (0x13, 6, _)     => iType("ori")
-      case (0x13, 2, _)     => iType("slti")
-      case (0x03, 2, _)     => iType("lw")
-      case (0x23, 2, _)     => Some(Decoded("sw", 0, rs1, rs2, immS))
-      case (0x63, 1, _)     => Some(Decoded("bne", 0, rs1, rs2, immB))
-      case (0x6f, _, _)     => Some(Decoded("jal", rd, 0, 0, immJ))
-      case _ if !extended   => None
-      case (0x33, 1, 0)     => rType("sll")
-      case (0x33, 3, 0)     => rType("sltu")
-      case (0x33, 4, 0)     => rType("xor")
-      case (0x33, 5, 0)     => rType("srl")
-      case (0x33, 5, 32)    => rType("sra")
-      case (0x13, 1, 0)     => iType("slli")
-      case (0x13, 3, _)     => iType("sltiu")
-      case (0x13, 4, _)     => iType("xori")
-      case (0x13, 5, 0)     => iType("srli")
-      case (0x13, 5, 32)    => iType("srai")
-      case (0x37, _, _)     => Some(Decoded("lui", rd, 0, 0, inst & ~4095L))
-      case (0x17, _, _)     => Some(Decoded("auipc", rd, 0, 0, inst & ~4095L))
-      case (0x67, 0, _)     => iType("jalr")
-      case (0x03, 0, _)     => iType("lb")
-      case (0x03, 1, _)     => iType("lh")
-      case (0x03, 4, _)     => iType("lbu")
-      case (0x03, 5, _)     => iType("lhu")
-      case (0x23, 0 | 1, _) => Some(Decoded(if (funct3 == 0) "sb" else "sh", 0, rs1, rs2, immS))
+      case (0x33, 0, 0x00)         => rType("add")
+      case (0x33, 0, 0x20)         => rType("sub")
+      case (0x33, 7, 0x00)         => rType("and")
+      case (0x33, 6, 0x00)         => rType("or")
+      case (0x33, 2, 0x00)         => rType("slt")
+      case (0x13, 0, _)            => iType("addi")
+      case (0x13, 7, _)            => iType("andi")
+      case (0x13, 6, _)            => iType("ori")
+      case (0x13, 2, _)            => iType("slti")
+      case (0x03, 2, _)            => iType("lw")
+      case (0x23, 2, _)            => Some(Decoded("sw", 0, rs1, rs2, immS))
+      case (0x63, 1, _)            => Some(Decoded("bne", 0, rs1, rs2, immB))
+      case (0x6f, _, _)            => Some(Decoded("jal", rd, 0, 0, immJ))
+      case (0x33, f, 1) if machine => rType(MulDivModel.names(f))
+      case _ if !extended          => None
+      case (0x33, 1, 0)            => rType("sll")
+      case (0x33, 3, 0)            => rType("sltu")
+      case (0x33, 4, 0)            => rType("xor")
+      case (0x33, 5, 0)            => rType("srl")
+      case (0x33, 5, 32)           => rType("sra")
+      case (0x13, 1, 0)            => iType("slli")
+      case (0x13, 3, _)            => iType("sltiu")
+      case (0x13, 4, _)            => iType("xori")
+      case (0x13, 5, 0)            => iType("srli")
+      case (0x13, 5, 32)           => iType("srai")
+      case (0x37, _, _)            => Some(Decoded("lui", rd, 0, 0, inst & ~4095L))
+      case (0x17, _, _)            => Some(Decoded("auipc", rd, 0, 0, inst & ~4095L))
+      case (0x67, 0, _)            => iType("jalr")
+      case (0x03, 0, _)            => iType("lb")
+      case (0x03, 1, _)            => iType("lh")
+      case (0x03, 4, _)            => iType("lbu")
+      case (0x03, 5, _)            => iType("lhu")
+      case (0x23, 0 | 1, _)        => Some(Decoded(if (funct3 == 0) "sb" else "sh", 0, rs1, rs2, immS))
       case (0x63, 0 | 4 | 5 | 6 | 7, _) =>
         val name = Map(0 -> "beq", 4 -> "blt", 5 -> "bge", 6 -> "bltu", 7 -> "bgeu")(funct3)
         Some(Decoded(name, 0, rs1, rs2, immB))
@@ -214,20 +218,21 @@ object CoreModel {
   }
 
   // The instruction in assembly syntax, for error messages; pc gives branch and jump targets.
-  def describe(inst: Long, pc: Long, extended: Boolean = false): String = decode(inst, extended) match {
-    case None => f"unsupported instruction 0x$inst%08x"
-    case Some(d) =>
-      d.name match {
-        case "lw" | "lb" | "lbu" | "lh" | "lhu" | "jalr" => s"${d.name} x${d.rd}, ${d.imm}(x${d.rs1})"
-        case "sw" | "sb" | "sh"                          => s"${d.name} x${d.rs2}, ${d.imm}(x${d.rs1})"
-        case "bne" | "beq" | "blt" | "bge" | "bltu" | "bgeu" =>
-          f"${d.name} x${d.rs1}, x${d.rs2}, 0x${u32(pc + d.imm)}%x"
-        case "jal"                                               => f"jal x${d.rd}, 0x${u32(pc + d.imm)}%x"
-        case "halt"                                              => "halt word .word 0x00100073"
-        case "lui" | "auipc"                                     => s"${d.name} x${d.rd}, ${d.imm >>> 12}"
-        case "slli" | "srli" | "srai"                            => s"${d.name} x${d.rd}, x${d.rs1}, ${d.imm & 31}"
-        case "addi" | "andi" | "ori" | "slti" | "xori" | "sltiu" => s"${d.name} x${d.rd}, x${d.rs1}, ${d.imm}"
-        case _                                                   => s"${d.name} x${d.rd}, x${d.rs1}, x${d.rs2}"
-      }
-  }
+  def describe(inst: Long, pc: Long, extended: Boolean = false, machine: Boolean = false): String =
+    decode(inst, extended, machine) match {
+      case None => f"unsupported instruction 0x$inst%08x"
+      case Some(d) =>
+        d.name match {
+          case "lw" | "lb" | "lbu" | "lh" | "lhu" | "jalr" => s"${d.name} x${d.rd}, ${d.imm}(x${d.rs1})"
+          case "sw" | "sb" | "sh"                          => s"${d.name} x${d.rs2}, ${d.imm}(x${d.rs1})"
+          case "bne" | "beq" | "blt" | "bge" | "bltu" | "bgeu" =>
+            f"${d.name} x${d.rs1}, x${d.rs2}, 0x${u32(pc + d.imm)}%x"
+          case "jal"                                               => f"jal x${d.rd}, 0x${u32(pc + d.imm)}%x"
+          case "halt"                                              => "halt word .word 0x00100073"
+          case "lui" | "auipc"                                     => s"${d.name} x${d.rd}, ${d.imm >>> 12}"
+          case "slli" | "srli" | "srai"                            => s"${d.name} x${d.rd}, x${d.rs1}, ${d.imm & 31}"
+          case "addi" | "andi" | "ori" | "slti" | "xori" | "sltiu" => s"${d.name} x${d.rd}, x${d.rs1}, ${d.imm}"
+          case _                                                   => s"${d.name} x${d.rd}, x${d.rs1}, x${d.rs2}"
+        }
+    }
 }

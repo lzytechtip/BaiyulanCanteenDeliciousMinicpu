@@ -21,7 +21,7 @@ case class Control() extends Bundle {
 
 // Default to an inert instruction. Source-use flags describe actual dependencies,
 // including store data, rather than treating immediate bits as register addresses.
-class Decode(inst: Bits, extended: Boolean) extends Area {
+class Decode(inst: Bits, extended: Boolean, machine: Boolean = false) extends Area {
   val c = Control()
   val op = inst(6 downto 0)
   val f3 = inst(14 downto 12)
@@ -74,6 +74,18 @@ class Decode(inst: Bits, extended: Boolean) extends Area {
     when(f3 === B"000") { arithmetic(AluOp.SUB) }
     if (extended) {
       when(f3 === B"101") { arithmetic(AluOp.SRA) }
+    }
+  }
+
+  if (machine) {
+    when(reg && f7 === B"0000001") {
+      c.writeRd := True
+      c.useRs1 := True
+      c.useRs2 := True
+    }
+    when(op === B"1110011" && f3(1 downto 0) =/= 0) {
+      c.writeRd := True
+      c.useRs1 := !f3(2)
     }
   }
 
