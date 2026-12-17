@@ -9,7 +9,7 @@ import spinal.core.sim._
 //   1. sw/programs/fib.S: for several switch settings n, the LEDs show n and the display fib(n).
 //   2. sw/programs/led_halt.S: after the halt the display keeps FFFFAAAA with the rightmost
 //      decimal point lit (the halt indicator), and the LEDs keep 0x5555.
-// Needs the real core (with the placeholder core it fails on the timeout).
+// Both run once for every core the SoC can be built with (CoreKind.all).
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
@@ -17,7 +17,6 @@ object BoardTopSim extends App {
   val scanBits = 6
   val scanCycles = (1 << scanBits) + 4 // one full display scan, plus the output registers
   val maxCycles = 100000 // per check; fib(255) needs about 1300
-  val coreHint = "Is the real core in hw/spinal/minicpu/Core.scala?"
 
   // fib(n) mod 2^32
   val fib: IndexedSeq[Long] = {
@@ -28,8 +27,8 @@ object BoardTopSim extends App {
   }
   assert(fib(47) == 0xb11924e1L)
 
-  def compile(program: String) =
-    Config.sim.compile(BoardTop(Program.build(program), useMmcm = false, scanBits = scanBits))
+  def compile(program: String, kind: CoreKind) =
+    Config.sim.compile(BoardTop(Program.build(program), kind, useMmcm = false, scanBits = scanBits))
 
   // What a person sees on the board: (LEDs, display value, decimal points with bit 0 = rightmost).
   case class Seen(leds: Long, value: Long, dots: Int) {
@@ -70,7 +69,7 @@ object BoardTopSim extends App {
     var seen = look(dut, cd)
     var waited = scanCycles
     while (seen != expected) {
-      assert(waited < maxCycles, s"$what: after $waited cycles the board shows $seen, expected $expected. $coreHint")
+      assert(waited < maxCycles, s"$what: after $waited cycles the board shows $seen, expected $expected")
       seen = look(dut, cd)
       waited += scanCycles
     }
@@ -81,28 +80,31 @@ object BoardTopSim extends App {
     waited
   }
 
-  // 1. Fibonacci. 0 comes late: right after reset the board already shows 0, which proves nothing.
-  compile("programs/fib").doSim(seed = 42) { dut =>
-    val cd = ClockDomain(dut.io.clk)
-    dut.io.sw #= 0
-    cd.forkStimulus(period = 10)
-    for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
-      dut.io.sw #= n
-      // fib.S never halts, so the halt dot stays off.
-      val cycles = waitFor(dut, cd, Seen(leds = n, value = fib(n), dots = 0), s"fib, sw=$n")
-      println(f"sw=$n%3d: LEDs $n%3d, display ${fib(n)}%08x within $cycles cycles")
+  for (kind <- CoreKind.all) {
+    // 1. Fibonacci. 0 comes late: right after reset the board already shows 0, which proves nothing.
+    compile("programs/fib", kind).doSim(seed = 42) { dut =>
+      val cd = ClockDomain(dut.io.clk)
+      dut.io.sw #= 0
+      cd.forkStimulus(period = 10)
+      for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
+        dut.io.sw #= n
+        // fib.S never halts, so the halt dot stays off.
+        val cycles = waitFor(dut, cd, Seen(leds = n, value = fib(n), dots = 0), s"${kind.name} core, fib, sw=$n")
+        println(f"${kind.name} core, sw=$n%3d: LEDs $n%3d, display ${fib(n)}%08x within $cycles cycles")
+      }
+      println(s"BoardTopSim fib passed on the ${kind.name} core")
     }
-    println("BoardTopSim fib passed")
-  }
 
-  // 2. Halt: the values stay and the halt dot lights. The switches do not matter here.
-  compile("programs/led_halt").doSim(seed = 42) { dut =>
-    val cd = ClockDomain(dut.io.clk)
-    dut.io.sw #= 0xff
-    cd.forkStimulus(period = 10)
-    val cycles = waitFor(dut, cd, Seen(leds = 0x5555, value = 0xffffaaaaL, dots = 0x01), "led_halt")
-    println(s"led_halt: halted, display FFFFAAAA with the halt dot, within $cycles cycles")
-    println("BoardTopSim led_halt passed")
+    // 2. Halt: the values stay and the halt dot lights. The switches do not matter here.
+    compile("programs/led_halt", kind).doSim(seed = 42) { dut =>
+      val cd = ClockDomain(dut.io.clk)
+      dut.io.sw #= 0xff
+      cd.forkStimulus(period = 10)
+      val expected = Seen(leds = 0x5555, value = 0xffffaaaaL, dots = 0x01)
+      val cycles = waitFor(dut, cd, expected, s"${kind.name} core, led_halt")
+      println(s"${kind.name} core, led_halt: halted, display FFFFAAAA with the halt dot, within $cycles cycles")
+      println(s"BoardTopSim led_halt passed on the ${kind.name} core")
+    }
   }
 
   println("BoardTopSim passed")

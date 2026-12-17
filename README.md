@@ -32,7 +32,15 @@
 
 - **Core**：只管执行指令，对外只有取指和读写数据两组接口，不知道板子上有什么。
 - **SoC**：把 Core、存储器和外设接起来。地址译码按地址把读写分给各个部件，外设都是**内存映射**（MMIO）的：程序往 LED 的地址 `sw` 就能点灯，从开关的地址 `lw` 就能读开关。
-- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及），把开关同步进来，扫描数码管，接引脚。
+- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及；流水线核暂时也跑 25 MHz），把开关同步进来，扫描数码管，接引脚。
+
+SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 的 `CoreKind`），三种核端口相同，SoC 其余部分不随之改变：
+
+| 名字 | 核 | |
+|---|---|---|
+| `rv32i` | `PipelineCore(extended = true)`：五级流水线，课程要求的 37 条 | 默认 |
+| `pipeline` | `PipelineCore()`：五级流水线，13 条 | |
+| `single` | `Core()`：单周期，13 条，M1 上板用的就是它 | |
 
 ## 路线图
 
@@ -101,14 +109,14 @@
 
 ### A 线：CPU 核
 
-[流水线设计、逐周期示例和复跑命令](hw/spinal/minicpu/README.md)。保留已上板的 `Core()` 作为默认核。A2 和 A3 使用独立的 `PipelineCore`，沿用 CoreIo，访存在 MEM 级，提交在 WB 级。扩展模式支持课程第 3.1 节的 37 条指令。
+[流水线设计、逐周期示例和复跑命令](hw/spinal/minicpu/README.md)。A2 和 A3 使用独立的 `PipelineCore`，沿用 CoreIo，访存在 MEM 级，提交在 WB 级。扩展模式支持课程第 3.1 节的 37 条指令。SoC 默认用 A3 的核，已上板的单周期 `Core()` 仍可选。
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A0. 契约 | 和 B 线一起定 Core 接口 | ✅ |
 | A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 已上板 |
-| A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | 仿真通过，未上板 |
-| A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | 仿真通过，未上板 |
+| A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | 已接入 SoC，板级仿真通过，未上板 |
+| A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | 已接入 SoC，板级仿真通过，未上板 |
 | A4. 扩展指令集 | [自研 RV32M 乘除法、六种 CSR 操作及机器模式中断](hw/spinal/minicpu/README.md#a4-乘除法和中断) | 核级仿真通过，未上板 |
 
 ### B 线：向单片机迈进
@@ -160,7 +168,7 @@ hw/
 │   │   ├── MemoryMap.scala          IMEM、DMEM、地址译码、LED/开关/数码管寄存器
 │   │   ├── MemoryMapModel.scala     地址表的参考模型
 │   │   ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
-│   │   ├── Soc.scala                Core + MemoryMap + 停机
+│   │   ├── Soc.scala                Core + MemoryMap + 停机，CoreKind 选核
 │   │   ├── SocSim.scala             SoC 仿真：停机后冻结
 │   │   ├── SevenSegment.scala       数码管扫描
 │   │   ├── SevenSegmentSim.scala    数码管仿真
@@ -223,8 +231,8 @@ sbt "minicpu/runMain minicpu.CoreSim"         # CPU：sw/tests/ 的定向测试 
 sbt "minicpu/runMain minicpu.AluFormal"       # ALU 形式化验证（BMC），需要 sby 在 PATH 上
 sbt "soc/runMain soc.MemoryMapSim"            # 存储器和外设寄存器，直接驱动总线来测
 sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
-sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持
-sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED
+sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）
+sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED（三种核各一遍）
 ```
 
 `CoreSim` 是课程要求的 testbench。每个测试程序装进 `CoreHarness` 的 IMEM 后开始运行：
@@ -260,8 +268,9 @@ tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00
 ### 生成 Verilog
 
 ```sh
-sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S
+sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S，默认核 rv32i
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
+sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 

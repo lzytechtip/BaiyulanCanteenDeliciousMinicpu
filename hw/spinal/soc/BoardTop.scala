@@ -14,10 +14,12 @@ import spinal.lib.blackbox.xilinx.s7.{BUFG, MMCME2_BASE}
 //   8 seven-segment digits <- the display register at 0xFFFF_F808, in hex; the decimal point of the
 //             rightmost digit lights once the program has halted
 //
-// Clock: the core is single cycle, so one cycle has to fit a whole instruction (fetch, register
+// Clock: with the single-cycle core one cycle has to fit a whole instruction (fetch, register
 // read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
 // oscillator, so an MMCM makes 25 MHz (40 ns) from it, and the whole SoC, the display scan and the
-// switch synchronizer run on that one clock: there is no clock domain crossing inside.
+// switch synchronizer run on that one clock: there is no clock domain crossing inside. The
+// pipelined cores run on the same 25 MHz for now; whether they fit a faster clock is up to the
+// Vivado timing report.
 //
 // Reset: there is no reset button. FibTop relies on BOOT reset alone (registers start from their
 // init values when the FPGA is configured), but here that is not enough: the MMCM needs a while
@@ -33,10 +35,16 @@ import spinal.lib.blackbox.xilinx.s7.{BUFG, MMCME2_BASE}
 //
 // Constructor parameters (the defaults are the board's):
 //   program   words for the instruction memory, e.g. Program.build("programs/fib")
+//   coreKind  the CPU core (see CoreKind in Soc.scala)
 //   useMmcm   false only in simulation: Verilator cannot simulate the MMCM, so the SoC then runs
 //             directly on `clk`
 //   scanBits  display scan speed (see SevenSegment); small in simulation
-case class BoardTop(program: Seq[BigInt], useMmcm: Boolean = true, scanBits: Int = 16) extends Component {
+case class BoardTop(
+    program: Seq[BigInt],
+    coreKind: CoreKind = CoreKind.default,
+    useMmcm: Boolean = true,
+    scanBits: Int = 16
+) extends Component {
   val io = new Bundle {
     val clk = in Bool ()
     val sw = in Bits (8 bits)
@@ -94,7 +102,7 @@ case class BoardTop(program: Seq[BigInt], useMmcm: Boolean = true, scanBits: Int
     // The switches are asynchronous to the clock: two flip-flops before use.
     val sw = BufferCC(io.sw, init = B(0, 8 bits))
 
-    val soc = Soc(program)
+    val soc = Soc(program, coreKind)
     soc.io.sw := sw
     io.led := soc.io.led
 
@@ -123,12 +131,24 @@ object BoardTop {
   }
 }
 
-// Generates hw/gen/soc/BoardTop.v with a program in the instruction memory:
-//   sbt "soc/runMain soc.BoardTopVerilog"               the board program sw/programs/fib.S
-//   sbt "soc/runMain soc.BoardTopVerilog tests/alu"     any other program, here sw/tests/alu.S
+// Generates hw/gen/soc/BoardTop.v with a program in the instruction memory and a CPU core:
+//   sbt "soc/runMain soc.BoardTopVerilog"                  sw/programs/fib.S on the default core
+//   sbt "soc/runMain soc.BoardTopVerilog tests/alu"        any other program, here sw/tests/alu.S
+//   sbt "soc/runMain soc.BoardTopVerilog single"           another core (single, pipeline, rv32i)
+//   sbt "soc/runMain soc.BoardTopVerilog tests/alu single" both
+// An argument that names a core picks the core; any other argument names the program.
 object BoardTopVerilog extends App {
-  val name = args.headOption.getOrElse("programs/fib")
+  val (coreArgs, programArgs) = args.toSeq.partition(a => CoreKind.byName(a).isDefined)
+  require(
+    coreArgs.size <= 1 && programArgs.size <= 1,
+    s"expected at most one program and one core (${CoreKind.all.map(_.name).mkString(", ")}), got: ${args.mkString(" ")}"
+  )
+  val coreKind = coreArgs.headOption.flatMap(CoreKind.byName).getOrElse(CoreKind.default)
+  val name = programArgs.headOption.getOrElse("programs/fib")
   val program = Program.build(name)
-  Config.spinal.generateVerilog(BoardTop(program))
-  println(s"BoardTop.v generated with sw/$name.S (${program.size} words) in the instruction memory")
+  Config.spinal.generateVerilog(BoardTop(program, coreKind))
+  println(
+    s"BoardTop.v generated with sw/$name.S (${program.size} words) in the instruction memory, " +
+      s"core: ${coreKind.name} (${coreKind.description})"
+  )
 }

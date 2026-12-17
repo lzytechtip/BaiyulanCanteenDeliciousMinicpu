@@ -1,8 +1,9 @@
 # Builds BoardTop (the miniCPU SoC) for the EGo1 board in Vivado non-project mode.
 #
 # First generate the Verilog, with the program to run built into it:
-#   sbt "soc/runMain soc.BoardTopVerilog"               sw/programs/fib.S
+#   sbt "soc/runMain soc.BoardTopVerilog"               sw/programs/fib.S on the default core (rv32i)
 #   sbt "soc/runMain soc.BoardTopVerilog tests/alu"     or any other program
+#   sbt "soc/runMain soc.BoardTopVerilog single"        or another core: single, pipeline, rv32i
 # Then, from any directory:
 #   vivado -mode batch -source hw/vivado/soc/build.tcl
 #

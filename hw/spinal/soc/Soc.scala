@@ -1,17 +1,18 @@
 package soc
 
-import minicpu.{Core, CoreBus}
+import minicpu.{Core, CoreBus, CorePorts, PipelineCore}
 import spinal.core._
 
 // The system on chip: the CPU core and everything it talks to (MemoryMap), with no board details.
 // BoardTop adds the clock, the pins, the switch synchronizer and the display scan.
 //
 // `program` goes into the instruction memory (see MemoryMap), e.g. minicpu.Program.build("programs/fib").
+// `coreKind` picks the CPU core (see CoreKind below).
 //
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
 // then keeps its registers, its PC and the memories exactly as they are.
-case class Soc(program: Seq[BigInt]) extends Component {
+case class Soc(program: Seq[BigInt], coreKind: CoreKind = CoreKind.default) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
     val led = out Bits (16 bits)
@@ -19,7 +20,7 @@ case class Soc(program: Seq[BigInt]) extends Component {
     val halted = out Bool ()
   }
 
-  val core = Core()
+  val core = coreKind.build()
   val memoryMap = MemoryMap(program)
 
   core.io.ibus <> memoryMap.io.ibus
@@ -37,4 +38,30 @@ case class Soc(program: Seq[BigInt]) extends Component {
   // No stall is needed during the reset: the core does nothing while its reset is active
   // (CoreBus.scala), so nothing is written before the board's clock is stable (see BoardTop).
   core.io.stall := halted
+}
+
+// The CPU cores the SoC can be built around. They all have the same ports (minicpu.CoreIo), so
+// nothing else in the SoC depends on the choice. `name` is how BoardTopVerilog's argument names it.
+//
+// The machine-mode core (PipelineCore(extended = true, machine = true)) is not offered: it has an
+// interrupt input that nothing in the SoC drives yet.
+sealed abstract class CoreKind(val name: String, val description: String) {
+  def build(): Component with CorePorts
+}
+
+object CoreKind {
+  case object SingleCycle extends CoreKind("single", "single-cycle core, 13 instructions") {
+    def build() = Core()
+  }
+  case object Pipeline extends CoreKind("pipeline", "five-stage pipeline, 13 instructions") {
+    def build() = PipelineCore()
+  }
+  case object PipelineRv32i extends CoreKind("rv32i", "five-stage pipeline, the 37 RV32I instructions") {
+    def build() = PipelineCore(extended = true)
+  }
+
+  val all: Seq[CoreKind] = Seq(SingleCycle, Pipeline, PipelineRv32i)
+  val default: CoreKind = PipelineRv32i
+
+  def byName(name: String): Option[CoreKind] = all.find(_.name == name)
 }

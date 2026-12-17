@@ -1,6 +1,6 @@
 # A 线 CPU 核
 
-板级工程仍实例化 `Core()`。下表各核都使用 [CoreIo](CoreBus.scala)，地址表不变，只有 A4 在 CoreIo 之外另有三位 irq 输入。配置在生成硬件时确定。
+板级工程默认实例化 `PipelineCore(extended = true)`，也可以换成 `PipelineCore()` 或 `Core()`，见 [soc/Soc.scala](../soc/Soc.scala) 的 `CoreKind`。下表各核都使用 [CoreIo](CoreBus.scala)，地址表不变，只有 A4 在 CoreIo 之外另有三位 irq 输入。配置在生成硬件时确定。
 
 | 构造方式 | 指令范围 | 生成文件（hw/gen/minicpu/） |
 |---|---|---|
