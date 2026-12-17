@@ -59,7 +59,7 @@ sbt "minicpu/runMain minicpu.MulDivFormal"
 
 ## 如何验证和优化
 
-[CoreSim.scala](CoreSim.scala) 用固定种子 42。每次有效推进先记录总线，等指令提交再与 [CoreModel.scala](CoreModel.scala) 逐条核对。最终还检查寄存器、完整 DMEM、手算期望和停机后冻结。参考模型独立解码，不复用硬件控制信号。基础程序只使用课程汇编语法，扩展程序由 [ExtendedPrograms.scala](ExtendedPrograms.scala) 生成到 sw/gen，统一交给 GCC 汇编。
+[CoreSim.scala](sim/CoreSim.scala) 用固定种子 42。每次有效推进先记录总线，等指令提交再与 [CoreModel.scala](sim/CoreModel.scala) 逐条核对。最终还检查寄存器、完整 DMEM、手算期望和停机后冻结。参考模型独立解码，不复用硬件控制信号。基础程序只使用课程汇编语法，扩展程序由 [ExtendedPrograms.scala](sim/ExtendedPrograms.scala) 生成到 sw/gen，统一交给 GCC 汇编。
 
 运行 PipelineSim 时看 [hazards.S](../../../sw/tests/hazards.S) 的逐周期日志或 `simWorkspace/CoreHarness/test/wave.fst`。每次仿真会重新生成波形。
 
@@ -78,13 +78,13 @@ AluFormal 检查 10 种运算在 2 周期内的结果。PipelineFormal 在 9 周
 
 ### 乘除数据通路
 
-[MulDiv.scala](MulDiv.scala) 用同一个 64 位 work 寄存器和 5 位计数器完成八种 [RV32M 运算](https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html)。每拍处理一位，减少单拍需要串联的运算。硬件只用加减、移位、拼接和选择逻辑。脚本在 Yosys 技术映射前检查整个核，出现乘、除、取余或乘加单元就报错。仅仿真用的 [BigInt 参考模型](MulDivModel.scala) 直接按数学定义计算期望值。
+[MulDiv.scala](MulDiv.scala) 用同一个 64 位 work 寄存器和 5 位计数器完成八种 [RV32M 运算](https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html)。每拍处理一位，减少单拍需要串联的运算。硬件只用加减、移位、拼接和选择逻辑。脚本在 Yosys 技术映射前检查整个核，出现乘、除、取余或乘加单元就报错。仅仿真用的 [BigInt 参考模型](sim/MulDivModel.scala) 直接按数学定义计算期望值。
 
 - MUL 取低 32 位，与有无符号无关。MULH、MULHSU、MULHU 分别按有符号与有符号、有符号与无符号、无符号与无符号处理。先取幅值，work 最低位决定高半部是否加上第二操作数，保留第 33 位进位并整体右移。最后按符号对完整 64 位积取补码，再选高半部。
 - DIV、DIVU、REM、REMU 使用恢复余数法。每步移入被除数最高位并试减，借位时保留试减前的余数、商位写 0，否则保留差、商位写 1。商向零截断，非零余数与被除数同号。除数为零时商为全 1，余数为原被除数。最小负数除以 −1 得 0x80000000，余数为 0。
 - EX 启动拍锁存前递后的输入，随后迭代 32 个有效拍，done 时结果进入 MEM。每条乘除指令额外等待 33 拍。等待时保持 IF、ID、EX，较老的 MEM、WB 可正常完成。外部 stall 连同迭代和 done 一起冻结。若改为每拍多位，需同时调整单元仿真、形式化倒计时、整核气泡计数和中断测试的等待拍数。
 
-**演示**　单跑 MulDivSim 后查看 `simWorkspace/MulDiv/test/wave.fst` 中的 start、busy、count、work、done 和 result。单元测试覆盖 648 组边界组合、4096 组随机输入，另检查暂停和复位恢复。[MulDivFormal](MulDivFormal.scala) 在 36 拍内检查握手延迟与暂停时的结果保持，算术结果由仿真比对。整核的 [machine_0](MachinePrograms.scala) 先加载 −9，乘 7 后立即存回 −63，再除以 7 得 −9，最后对 7 取余得 −2。这个序列同时检查加载等待、前递和负余数。
+**演示**　单跑 MulDivSim 后查看 `simWorkspace/MulDiv/test/wave.fst` 中的 start、busy、count、work、done 和 result。单元测试覆盖 648 组边界组合、4096 组随机输入，另检查暂停和复位恢复。[MulDivFormal](formal/MulDivFormal.scala) 在 36 拍内检查握手延迟与暂停时的结果保持，算术结果由仿真比对。整核的 [machine_0](sim/MachinePrograms.scala) 先加载 −9，乘 7 后立即存回 −63，再除以 7 得 −9，最后对 7 取余得 −2。这个序列同时检查加载等待、前递和负余数。
 
 ### 机器模式子集
 
@@ -101,7 +101,7 @@ A4 独立输入 `irq[2:0]` 依次为外部、软件、定时器中断，优先�
 
 EX 发生中断时取消当前指令，保存其 PC，清空年轻指令。已经启动的乘除会先完成。MRET 恢复中断使能并从 mepc 重新取指。同步异常处理程序若要跳过致陷指令，需先将 mepc 加 4。课程停机字仍由外部处理，其他未实现的普通指令沿用空操作约定，未实现完整特权架构。
 
-[MachineStateSim](MachineStateSim.scala) 核对寄存器、提交 PC 序列和写存储次数。七组非零中断输入分别在乘法启动前、迭代中到达。前者返回 PC 24 重做乘法，后者返回 PC 28 执行存储。两种情况下地址 0 都只写入一次 49。
+[MachineStateSim](sim/MachineStateSim.scala) 核对寄存器、提交 PC 序列和写存储次数。七组非零中断输入分别在乘法启动前、迭代中到达。前者返回 PC 24 重做乘法，后者返回 PC 28 执行存储。两种情况下地址 0 都只写入一次 49。
 
 ### 比较资源占用
 
@@ -127,6 +127,6 @@ sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests"
 sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests a4"
 ```
 
-[RiscvTestsSim.scala](RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。第二条 sbt 命令在 A4 上运行上述 40 项及全部 8 项 rv32um。测试环境使用 [专用头文件](rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。仅此测试通过 [专用链接脚本](rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
+[RiscvTestsSim.scala](sim/RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。第二条 sbt 命令在 A4 上运行上述 40 项及全部 8 项 rv32um。测试环境使用 [专用头文件](sim/rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。仅此测试通过 [专用链接脚本](sim/rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
 
 本次 A 线实现、测试和说明使用 OpenAI Codex 辅助编写及调试。报告需按实际分工记录 AI 使用情况和上游测试来源。

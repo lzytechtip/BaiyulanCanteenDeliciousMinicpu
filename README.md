@@ -151,35 +151,51 @@ A 线用 Scala 写的指令集模拟器（`CoreModel`）作参考模型，逐条
 ```
 hw/
 ├── spinal/
-│   ├── minicpu/              A 线：CPU 核
+│   ├── minicpu/              A 线：CPU 核（设计细节见 hw/spinal/minicpu/README.md）
 │   │   ├── CoreBus.scala            两条线的契约：Core 的端口、复位 PC、停机字
 │   │   ├── Core.scala               单周期 CPU 核（13 条指令）
 │   │   ├── PipelineCore.scala       五级流水线，支持基础和扩展两种配置
 │   │   ├── Decode.scala             流水线译码和操作数选择
 │   │   ├── LoadStore.scala          小端字节通道、掩码和加载扩展
 │   │   ├── Alu.scala                ALU
-│   │   ├── AluFormal.scala          ALU 形式化验证
-│   │   ├── CoreModel.scala          参考模型：Scala 写的指令集模拟器
-│   │   ├── CoreHarness.scala        测试电路：Core + IMEM + DMEM，程序从外面装进来
-│   │   ├── CoreSim.scala            CPU 仿真：定向测试 + 随机程序，逐条指令比对
-│   │   ├── RandomProgram.scala      随机测试程序生成器
-│   │   └── Program.scala            调用 GCC 汇编 sw/ 里的程序并读入机器码
+│   │   ├── MulDiv.scala             自研乘除法器（RV32M）
+│   │   ├── MachineState.scala       CSR 和机器模式中断
+│   │   ├── Program.scala            调用 GCC 汇编 sw/ 里的程序并读入机器码
+│   │   ├── check.sh                 一条命令跑完 A 线的全部检查
+│   │   ├── sim/                     仿真，以及只给仿真用的代码
+│   │   │   ├── CoreSim.scala            CPU 仿真：定向测试 + 随机程序，逐条指令比对
+│   │   │   ├── CoreModel.scala          参考模型：Scala 写的指令集模拟器
+│   │   │   ├── CoreHarness.scala        测试电路：Core + IMEM + DMEM，程序从外面装进来
+│   │   │   ├── RandomProgram.scala      随机测试程序生成器
+│   │   │   ├── ExtendedPrograms.scala   RV32I 扩展指令的测试程序生成器
+│   │   │   ├── MachinePrograms.scala    乘除法和中断的测试程序生成器
+│   │   │   ├── MulDivSim.scala          乘除法器仿真
+│   │   │   ├── MulDivModel.scala        乘除法参考模型
+│   │   │   ├── MachineStateSim.scala    CSR、异常和中断仿真
+│   │   │   ├── RiscvTestsSim.scala      复跑上游 riscv-tests
+│   │   │   └── rv32ui/                  riscv-tests 的仿真专用头文件和链接脚本
+│   │   └── formal/                  形式化验证
+│   │       ├── AluFormal.scala          ALU
+│   │       ├── PipelineFormal.scala     流水线的总线、暂停、停机和 x0 性质
+│   │       └── MulDivFormal.scala       乘除法器的握手和结果保持
 │   ├── soc/                  B 线：SoC 和 EGo1 板级顶层，依赖 minicpu
 │   │   ├── MemoryMap.scala          IMEM、DMEM、地址译码、LED/开关/数码管寄存器
-│   │   ├── MemoryMapModel.scala     地址表的参考模型
-│   │   ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
 │   │   ├── Soc.scala                Core + MemoryMap + 停机，CoreKind 选核
-│   │   ├── SocSim.scala             SoC 仿真：停机后冻结
 │   │   ├── SevenSegment.scala       数码管扫描
-│   │   ├── SevenSegmentSim.scala    数码管仿真
 │   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关同步、引脚
-│   │   └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契的结果
+│   │   └── sim/
+│   │       ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
+│   │       ├── MemoryMapModel.scala     地址表的参考模型
+│   │       ├── SocSim.scala             SoC 仿真：停机后冻结
+│   │       ├── SevenSegmentSim.scala    数码管仿真
+│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
-│   │   ├── FibModel.scala           参考模型（仿真用）
-│   │   ├── FibCalculatorSim.scala   计算器仿真
 │   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
-│   │   └── FibTopSim.scala          板级顶层仿真
+│   │   └── sim/
+│   │       ├── FibCalculatorSim.scala   计算器仿真
+│   │       ├── FibModel.scala           参考模型
+│   │       └── FibTopSim.scala          板级顶层仿真
 │   └── initial/              SpinalHDL 模板自带的示例，留作参考
 ├── vivado/
 │   ├── soc/                  miniCPU 上板用的文件
@@ -205,7 +221,7 @@ reference/
 AGENTS.md                     给 AI 编程助手看的项目说明（CLAUDE.md 引用它）
 ```
 
-`hw/spinal/` 下每个文件夹是一个独立的 sbt 子项目，名字和文件夹名、Scala 的 package 名相同。
+`hw/spinal/` 下每个文件夹是一个独立的 sbt 子项目，名字和文件夹名、Scala 的 package 名相同。包根目录只放硬件，仿真（`*Sim` 和它用的参考模型等）放在 `sim/`，形式化验证（`*Formal`）放在 `formal/`。子文件夹不改 package，运行命令照旧。
 
 ## 环境
 

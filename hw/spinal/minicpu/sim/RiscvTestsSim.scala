@@ -30,9 +30,9 @@ object RiscvTestsSim extends App {
       "-mabi=ilp32",
       "-nostdlib",
       "-nostartfiles",
-      "-Ihw/spinal/minicpu/rv32ui",
+      "-Ihw/spinal/minicpu/sim/rv32ui",
       "-I" + new File(isa, "macros/scalar").getPath,
-      s"-Wl,--no-relax,--defsym=dmem_base=$dataBase,-T,hw/spinal/minicpu/rv32ui/link.ld",
+      s"-Wl,--no-relax,--defsym=dmem_base=$dataBase,-T,hw/spinal/minicpu/sim/rv32ui/link.ld",
       "-o",
       elf.getPath,
       source.getPath

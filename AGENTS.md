@@ -9,6 +9,7 @@
 - `hw/spinal/<pkg>/`：每个文件夹是一个独立的 sbt 子项目，文件夹名 = 子项目名 = Scala package 名。每个包有自己的 `Config.scala`，把 Verilog 输出到 `hw/gen/<pkg>/`。
   - 新增一个包要改三处：`build.sbt` 里加 `lazy val` 并放进 `root` 的 `aggregate`；`build.sc` 里加同名 `object`（两个构建文件保持同步，日常用 sbt）；新建该包的 `Config.scala`。
   - 文件按角色命名：`X.scala` 硬件，`XModel.scala` 参考模型，`XSim.scala` 仿真，`XFormal.scala` 形式化，`XTop.scala` 板级顶层。
+  - 包根目录只放硬件和生成 Verilog 要用的代码。`XSim`、`XModel` 和其他只给仿真用的代码（测试电路、随机程序生成器等）放进包下的 `sim/`，`XFormal` 放进 `formal/`。子文件夹里的文件 package 不变（仍是包名），构建会递归扫描，所以 `runMain <pkg>.<对象名>` 的写法不受影响。
   - `initial/` 是 SpinalHDL 模板自带的示例，留作写法参考。
 - `hw/gen/`：生成的 Verilog，不提交；要改电路就改 Scala 再重新生成。
 - `hw/vivado/<pkg>/`：上板用的引脚约束（`.xdc`）、Vivado Tcl 脚本，以及给 Vivado 仿真器用的 Verilog testbench。
@@ -28,14 +29,14 @@
 
 ### 仿真验证（主要手段）
 
-`spinal.core.sim` + Verilator。仓库里的写法（参照 `fibcalculator/FibCalculatorSim.scala`）：
+`spinal.core.sim` + Verilator。仓库里的写法（参照 `fibcalculator/sim/FibCalculatorSim.scala`）：
 
 - `Config.sim.compile(...).doSim(seed = 42)`，固定种子，失败可复现。
 - 用纯 Scala 写的参考模型（`XModel`）当标准答案，`fork` 一个监视器逐周期比对。
 - 先跑定向用例（边界值、每条路径），再跑大量随机用例；用 `assert` 报错，最后打印 `... passed`。
 - 波形在 `simWorkspace/<组件名>/test/wave.fst`。
 
-CPU 的整体验证同样走这条路：`minicpu/CoreSim.scala` 拿指令集模拟器 `CoreModel` 当参考模型，逐条指令比对寄存器和内存写入。CPU 必须满足 README“课程要求”一节的约定，其中两条直接决定测试怎么写：
+CPU 的整体验证同样走这条路：`minicpu/sim/CoreSim.scala` 拿指令集模拟器 `CoreModel` 当参考模型，逐条指令比对寄存器和内存写入。CPU 必须满足 README“课程要求”一节的约定，其中两条直接决定测试怎么写：
 
 - 测试程序用 RISC-V GCC 工具链（`-march=rv32i -mabi=ilp32`）汇编、链接后导出机器码再装入，不手工编码指令。
 - 测试程序以 `.word 0x00100073` 结尾；仿真测试台在取到这条指令时停机，再检查寄存器和内存。CPU 不实现 `ebreak`。
@@ -44,7 +45,7 @@ CPU 的整体验证同样走这条路：`minicpu/CoreSim.scala` 拿指令集模�
 
 ### 形式化验证
 
-`spinal.core.formal` + SymbiYosys（`sby`、`yosys` 需在 PATH 上，例如来自 oss-cad-suite）。写法参照 `initial/MyTopLevelFormal.scala`：`FormalDut` 包住被测模块，`anyseq` 放开输入，`assert`/`past` 写性质。
+`spinal.core.formal` + SymbiYosys（`sby`、`yosys` 需在 PATH 上，例如来自 oss-cad-suite）。写法参照 `initial/formal/MyTopLevelFormal.scala`：`FormalDut` 包住被测模块，`anyseq` 放开输入，`assert`/`past` 写性质。
 
 - 用 `FormalConfig.withBMC(深度)`。本机 yosys 0.71 上，`withProve`（k 归纳）对本身成立的归纳性质也会报失败，所以 prove 失败先用 BMC 复现，复现不了就不当作设计 bug；结论只说"在 N 个周期内成立"。
 - 适合状态少的部件：ALU、译码器、寄存器堆、各种小控制逻辑。
