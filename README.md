@@ -2,13 +2,16 @@
 
 用 [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) 写的 miniCPU 课程项目。
 
-目前完成的是一个**斐波那契数计算器**，用来演示 SpinalHDL 和 FPGA 综合流程，目标板是 EGo1 开发板（Xilinx Artix-7 `xc7a35tcsg324-1`）。CPU 本体还在开发中。
+[单周期 CPU](hw/spinal/cpu/Cpu.scala) 支持课程要求的 13 条 RV32I 指令。运行 `bash sim/cpu/test.sh` 做 Verilator 自测，详见 [CPU 接口和复跑说明](sim/cpu/README.md)。
+
+独立的斐波那契数计算器演示 SpinalHDL 和 FPGA 综合流程，目标板是 EGo1 开发板（Xilinx Artix-7 `xc7a35tcsg324-1`）。
 
 ## 目录结构
 
 ```
 hw/
 ├── spinal/
+│   ├── cpu/Cpu.scala         单周期 CPU 和 Verilog 生成入口
 │   ├── fibcalculator/        斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
 │   │   ├── FibModel.scala           参考模型（仿真用）
