@@ -7,7 +7,7 @@
 # Then, from any directory:
 #   vivado -mode batch -source hw/vivado/soc/build.tcl
 #
-# Output in hw/vivado/soc/build/: BoardTop.bit (JTAG), BoardTop.bin (SPI flash),
+# Output in hw/vivado/soc/build/: BoardTop.bit (JTAG, program.tcl), BoardTop.bin (SPI flash, flash.tcl),
 # and the utilization, clock and timing reports.
 
 set here [file dirname [file normalize [info script]]]

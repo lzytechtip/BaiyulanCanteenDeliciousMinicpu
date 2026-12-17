@@ -201,7 +201,8 @@ hw/
 │   ├── soc/                  miniCPU 上板用的文件
 │   │   ├── BoardTop.xdc             EGo1 引脚约束
 │   │   ├── build.tcl                命令行综合、实现、生成比特流
-│   │   └── program.tcl              命令行下载到板子
+│   │   ├── program.tcl              命令行下载到板子（断电丢失）
+│   │   └── flash.tcl                命令行写进 SPI Flash（上电自动加载）
 │   └── fibcalculator/        热身项目上板用的文件
 │       ├── FibTop.xdc               EGo1 引脚约束
 │       ├── FibTop_tb.v              Vivado 仿真用的 Verilog testbench
@@ -301,8 +302,11 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 
   ```sh
   vivado -mode batch -source hw/vivado/soc/build.tcl     # 输出在 hw/vivado/soc/build/
-  vivado -mode batch -source hw/vivado/soc/program.tcl   # 下载 BoardTop.bit
+  vivado -mode batch -source hw/vivado/soc/program.tcl   # 下载 BoardTop.bit，断电后丢失
+  vivado -mode batch -source hw/vivado/soc/flash.tcl     # 或者：把 BoardTop.bin 写进板上的 SPI Flash
   ```
+
+`program.tcl` 只把设计装进 FPGA，断电就没了。`flash.tcl` 把它写进板上的 SPI Flash（N25Q32，3.3 V，见用户手册第 5 节），以后每次上电 FPGA 都会自己从 Flash 读出设计，不用再接电脑下载。上电后要等几秒，FPGA 读完 Flash 后 D24 灯亮，程序才开始运行。想换回别的设计，重新跑一次 `flash.tcl` 就会覆盖；用 `program.tcl` 临时下载也可以，但下次上电又会从 Flash 启动。
 
 整个 SoC 跑在 25 MHz 上。如果 `build.tcl` 报时序不满足（WNS < 0），就把 [BoardTop.scala](hw/spinal/soc/BoardTop.scala) 里的 `CLKOUT0_DIVIDE_F` 调大、`socFrequency` 相应调小（例如 50.0 对应 20 MHz），再重新生成 Verilog。
 
