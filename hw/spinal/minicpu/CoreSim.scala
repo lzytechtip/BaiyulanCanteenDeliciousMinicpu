@@ -21,63 +21,79 @@ import spinal.core.sim._
 //
 // Run: sbt "minicpu/runMain minicpu.CoreSim". Waveform: simWorkspace/CoreHarness/test/wave.fst.
 object CoreSim extends App {
-  val seed = 42
-  val randomPrograms = 200
-  val maxCycles = 20000
-  // Planted in register file entry 0 before each run: reading x0 must still give 0, and the
-  // entry must still hold this value at the end (x0 is never written).
-  val x0Garbage = 0xdeadbeefL
+  Suite.run(pipeline = false, extended = false)
+}
+object PipelineSim extends App {
+  require(args.isEmpty || args.toList == List("rv32i"))
+  Suite.run(pipeline = true, extended = args.nonEmpty)
+}
 
-  // Build every program before the simulation starts, so a broken one fails early.
-  def directed(name: String, unsupportedAsNop: Boolean): TestProgram = {
-    val expectations = Expectation.parse(new File(Program.swDir, s"$name.S"))
-    require(expectations.nonEmpty, s"sw/$name.S has no '# expect:' lines")
-    TestProgram(name, Program.build(name), expectations, unsupportedAsNop)
-  }
-  val directedTests = Program.list("tests").map(directed(_, unsupportedAsNop = false))
-  val unsupportedTests = Program.list("tests/unsupported").map(directed(_, unsupportedAsNop = true))
-  val randomTests = (0 until randomPrograms).map { k =>
-    val name = RandomProgram.write(k, seed)
-    TestProgram(name, Program.build(name), stallPercent = 10)
-  }
+object Suite {
+  def run(pipeline: Boolean, extended: Boolean): Unit = {
+    val seed = 42
+    val randomPrograms = 200
+    val maxCycles = 20000
+    // Planted in register file entry 0 before each run: reading x0 must still give 0, and the
+    // entry must still hold this value at the end (x0 is never written).
+    val x0Garbage = 0xdeadbeefL
 
-  Config.sim.compile(CoreHarness()).doSim(seed = seed) { dut =>
-    dut.io.stall #= true
-    dut.clockDomain.forkStimulus(period = 10)
-    // forkStimulus holds its own reset for the first cycles and then releases it. Wait for that,
-    // so it cannot release the reset that each run below asserts.
-    dut.clockDomain.waitSampling()
-    val bench = new CoreBench(dut, maxCycles, x0Garbage)
-
-    for (p <- directedTests ++ unsupportedTests) {
-      val r = bench.run(p)
-      println(s"${p.name} passed: ${r.instructions} instructions, ${p.expectations.size} expectations")
+    // Build every program before the simulation starts, so a broken one fails early.
+    def directed(name: String, unsupportedAsNop: Boolean): TestProgram = {
+      val expectations = Expectation.parse(new File(Program.swDir, s"$name.S"))
+      require(expectations.nonEmpty, s"sw/$name.S has no '# expect:' lines")
+      TestProgram(name, Program.build(name), expectations, unsupportedAsNop)
     }
-    val directedRuns = bench.totals
-    for (p <- randomTests) bench.run(p)
-    val randomRuns = bench.totals.minus(directedRuns)
-
-    // Coverage: every instruction ran, and bne and jal both jumped further than 2048 bytes in
-    // both directions (so bit 11 of their immediates was 0 and 1 with either sign).
-    val t = bench.totals
-    val names = Seq("add", "sub", "and", "or", "slt", "addi", "andi", "ori", "slti", "lw", "sw", "bne", "jal")
-    for (n <- names) assert(t.executed.contains(n), s"coverage: $n never executed")
-    for (n <- Seq("bne", "jal")) {
-      val (low, high) = t.jumps.getOrElse(n, (0L, 0L))
-      assert(low < -2048 && high >= 2048, s"coverage: $n jumped only $low..$high bytes, want beyond -2048 and 2048")
+    val directedTests = Program.list("tests").map(directed(_, unsupportedAsNop = false))
+    val unsupportedTests =
+      if (extended) Nil else Program.list("tests/unsupported").map(directed(_, unsupportedAsNop = true))
+    val randomNames = (0 until randomPrograms).map(k => RandomProgram.write(k, seed))
+    val randomTests = randomNames.zip(Program.buildMany(randomNames)).map { case (name, words) =>
+      TestProgram(name, words, stallPercent = 10)
     }
 
-    println("Instructions executed: " + names.map(n => s"$n ${t.executed(n)}").mkString(", "))
-    println(
-      "Jump offsets taken: " + Seq("bne", "jal").map(n => s"$n ${t.jumps(n)._1}..+${t.jumps(n)._2}").mkString(", ")
-    )
-    println(
-      s"CoreSim passed: ${directedTests.size + unsupportedTests.size} directed tests " +
-        s"(${directedRuns.instructions} instructions, ${directedRuns.expectations} hand-written expectations), " +
-        s"${randomTests.size} random programs (${randomRuns.instructions} instructions, " +
-        s"${randomRuns.stalls} stalled cycles), all checked in lockstep against CoreModel"
-    )
+    val extras = if (extended) ExtendedPrograms.tests(seed) else Nil
+    Config.sim.compile(CoreHarness(pipeline, extended)).doSim(seed = seed) { dut =>
+      dut.io.stall #= true
+      dut.clockDomain.forkStimulus(period = 10)
+      // forkStimulus holds its own reset for the first cycles and then releases it. Wait for that,
+      // so it cannot release the reset that each run below asserts.
+      dut.clockDomain.waitSampling()
+      val bench = new CoreBench(dut, maxCycles, x0Garbage)
+
+      for (p <- directedTests ++ unsupportedTests) {
+        val r = bench.run(p)
+        println(
+          s"${p.name} passed: ${r.instructions} instructions, ${r.cycles} cycles, ${p.expectations.size} expectations"
+        )
+      }
+      val directedRuns = bench.totals
+      for (p <- randomTests ++ extras) bench.run(p)
+      val randomRuns = bench.totals.minus(directedRuns)
+
+      // Coverage: every instruction ran, and bne and jal both jumped further than 2048 bytes in
+      // both directions (so bit 11 of their immediates was 0 and 1 with either sign).
+      val t = bench.totals
+      val base = Seq("add", "sub", "and", "or", "slt", "addi", "andi", "ori", "slti", "lw", "sw", "bne", "jal")
+      val names = if (extended) base ++ ExtendedPrograms.names else base
+      for (n <- names) assert(t.executed.contains(n), s"coverage: $n never executed")
+      for (n <- Seq("bne", "jal")) {
+        val (low, high) = t.jumps.getOrElse(n, (0L, 0L))
+        assert(low < -2048 && high >= 2048, s"coverage: $n jumped only $low..$high bytes, want beyond -2048 and 2048")
+      }
+
+      println("Instructions executed: " + names.map(n => s"$n ${t.executed(n)}").mkString(", "))
+      println(
+        "Jump offsets taken: " + Seq("bne", "jal").map(n => s"$n ${t.jumps(n)._1}..+${t.jumps(n)._2}").mkString(", ")
+      )
+      println(
+        s"${if (pipeline) "PipelineSim" else "CoreSim"} passed: ${directedTests.size + unsupportedTests.size} directed tests " +
+          s"(${directedRuns.instructions} instructions, ${directedRuns.expectations} hand-written expectations), " +
+          s"${randomTests.size + extras.size} generated programs (${randomRuns.instructions} instructions, " +
+          s"${randomRuns.stalls} stalled cycles), all checked in lockstep against CoreModel"
+      )
+    }
   }
+
 }
 
 // A program to run, and what to check besides the model.
@@ -86,6 +102,7 @@ case class TestProgram(
     words: Seq[BigInt],
     expectations: Seq[Expectation] = Nil, // hand-written "# expect:" lines
     unsupportedAsNop: Boolean = false, // instructions outside the 13 are allowed (as no-ops)
+    initial: Map[Int, Long] = Map.empty, // DMEM word index -> value for external tests
     stallPercent: Int = 0 // chance that stall is high in a cycle
 )
 
@@ -119,7 +136,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
     dut.clockDomain.assertReset()
     dut.clockDomain.waitRisingEdge()
     for (i <- 0 until 1024) dut.imem.setBigInt(i, if (i < p.words.size) p.words(i) else BigInt(0))
-    for (i <- 0 until 1024) dut.dmem.setBigInt(i, 0)
+    for (i <- 0 until 1024) dut.dmem.setBigInt(i, BigInt(p.initial.getOrElse(i, 0L)))
     // The registers start at 0, as on the FPGA after configuration. Entry 0 gets garbage.
     dut.core.regFile.setBigInt(0, x0Garbage)
     for (i <- 1 until 32) dut.core.regFile.setBigInt(i, 0)
@@ -145,11 +162,27 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
     }
     for (i <- 0 until 1024) {
       val v = dut.dmem.getBigInt(i).toLong
-      if (v != 0) fail(s"mem[${hex(i * 4L)}] was written during the reset: expected 0x00000000, actual ${hex(v)}")
+      val expected = p.initial.getOrElse(i, 0L)
+      if (v != expected)
+        fail(s"mem[${hex(i * 4L)}] was written during the reset: expected ${hex(expected)}, actual ${hex(v)}")
     }
     dut.clockDomain.deassertReset()
 
-    val model = new CoreModel(p.words, p.unsupportedAsNop)
+    val model = new CoreModel(p.words, p.unsupportedAsNop, dut.extended, p.initial)
+    // MEM is one enabled edge ahead of WB. Delay observations (not the DUT)
+    // so the same instruction-level checker covers either microarchitecture.
+    case class Bus(
+        read: Boolean = false,
+        write: Boolean = false,
+        addr: Long = 0,
+        data: Long = 0,
+        mask: Int = 0,
+        rdata: Long = 0
+    )
+    var pending = Bus()
+    var bubbles = 0
+    var hazards = 0
+    var redirects = 0
     var cycles = 0
     var instructions = 0
     var stalls = 0
@@ -166,10 +199,12 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
       if (cycles > maxCycles) fail(s"no halt word within $maxCycles cycles")
 
       // Right after waitSampling, every signal and memory still shows its value from just
-      // before this clock edge: commit and dbus describe the instruction that executed in the
-      // cycle that this edge ends, and its register and memory writes are not visible yet.
+      // before this clock edge. The pipeline presents WB on commit and MEM on dbus.
+      // Neither this edge's register writes nor its memory writes are visible yet.
       val c = dut.io.commit
       val d = dut.io.dbus
+      if (!d.write.toBoolean && d.wmask.toInt != 0) fail(s"cycle $cycles: mask without write")
+      if (!c.valid.toBoolean && c.rdWrite.toBoolean) fail(s"cycle $cycles: writeback without commit")
       if (stall) {
         if (c.valid.toBoolean || d.read.toBoolean || d.write.toBoolean)
           fail(
@@ -178,66 +213,99 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
           )
         stalls += 1
       } else {
-        if (!c.valid.toBoolean) fail(s"cycle $cycles: stall was low but commit.valid is low")
-        val s =
-          try model.step()
-          catch { case e: CoreModelError => fail(e.getMessage) }
-        instructions += 1
-        val where = s"instruction $instructions at pc ${hex(s.pc)} (${CoreModel.describe(s.inst, s.pc)})"
-        def mismatch(what: String, expected: String, actual: String): Nothing =
-          fail(s"$where: $what expected $expected, actual $actual")
-
-        // A test program may only touch DMEM; anything else is a bug in the test.
-        for (addr <- s.load ++ s.store.map(_._1) if addr >= 0x1000)
-          fail(s"$where: address ${hex(addr)} is outside DMEM (0x000-0xfff), the test program is wrong")
-
-        // Which instruction
-        if (c.pc.toLong != s.pc) mismatch(s"pc (after $previous)", hex(s.pc), hex(c.pc.toLong))
-        if (c.inst.toLong != s.inst) mismatch("instruction word", hex(s.inst), hex(c.inst.toLong))
-
-        // Register write
-        val hwWrite = if (c.rdWrite.toBoolean) Some((c.rd.toInt, c.rdData.toLong)) else None
-        (s.rdWrite, hwWrite) match {
-          case (Some((r, v)), Some((hr, hv))) =>
-            if (hr != r) mismatch("register write", s"x$r = ${hex(v)}", s"x$hr = ${hex(hv)}")
-            if (hv != v) mismatch(s"x$r", hex(v), hex(hv))
-          case (Some((r, v)), None)   => mismatch(s"x$r", hex(v), "no register write")
-          case (None, Some((hr, hv))) => fail(s"$where: expected no register write, actual x$hr = ${hex(hv)}")
-          case (None, None)           =>
+        val now = Bus(d.read.toBoolean, d.write.toBoolean, d.addr.toLong, d.wdata.toLong, d.wmask.toInt, d.rdata.toLong)
+        val bus = if (dut.pipeline) pending else now
+        pending = now
+        dut.core match {
+          case pipe: PipelineCore =>
+            if (pipe.loadUse.toBoolean) hazards += 1
+            if (pipe.flush.toBoolean) redirects += 1
+            if (p.name == "tests/hazards" && p.stallPercent == 0) {
+              def show(slot: Slot): String = if (slot.valid.toBoolean) hex(slot.pc.toLong) else "----------"
+              val wb = if (c.valid.toBoolean) hex(c.pc.toLong) else "----------"
+              val front = s"IF=${hex(pipe.pc.toLong)} ID=${show(pipe.id)} EX=${show(pipe.ex)}"
+              val back = s"MEM=${show(pipe.mem)} WB=$wb"
+              println(s"$cycles $front $back hold=${pipe.loadUse.toBoolean} flush=${pipe.flush.toBoolean}")
+            }
+          case _ =>
         }
+        if (!c.valid.toBoolean) {
+          if (!dut.pipeline || bus.read || bus.write) fail(s"cycle $cycles: missing commit")
+          bubbles += 1
+        } else {
+          val s =
+            try model.step()
+            catch { case e: CoreModelError => fail(e.getMessage) }
+          instructions += 1
+          val where =
+            s"instruction $instructions at pc ${hex(s.pc)} (${CoreModel.describe(s.inst, s.pc, dut.extended)})"
+          def mismatch(what: String, expected: String, actual: String): Nothing =
+            fail(s"$where: $what expected $expected, actual $actual")
 
-        // Load
-        (s.load, d.read.toBoolean) match {
-          case (Some(a), true)  => if (d.addr.toLong != a) mismatch("lw address", hex(a), hex(d.addr.toLong))
-          case (Some(a), false) => fail(s"$where: expected a load from mem[${hex(a)}], actual dbus.read low")
-          case (None, true)     => fail(s"$where: expected no load, actual dbus.read high at ${hex(d.addr.toLong)}")
-          case (None, false)    =>
-        }
+          // A test program may only touch DMEM; anything else is a bug in the test.
+          for (addr <- s.load ++ s.store.map(_._1) if addr >= 0x1000)
+            fail(s"$where: address ${hex(addr)} is outside DMEM (0x000-0xfff), the test program is wrong")
 
-        // Store
-        (s.store, d.write.toBoolean) match {
-          case (Some((a, v)), true) =>
-            if (d.addr.toLong != a) mismatch("sw address", hex(a), hex(d.addr.toLong))
-            if (d.wdata.toLong != v) mismatch(s"mem[${hex(a)}]", hex(v), hex(d.wdata.toLong))
-            if (d.wmask.toInt != 0xf) mismatch("sw byte mask", "1111", d.wmask.toInt.toBinaryString)
-          case (Some((a, v)), false) => mismatch(s"mem[${hex(a)}]", s"${hex(v)} (a store)", "no store")
-          case (None, true) =>
-            fail(s"$where: expected no store, actual mem[${hex(d.addr.toLong)}] = ${hex(d.wdata.toLong)}")
-          case (None, false) =>
-        }
+          // Which instruction
+          if (c.pc.toLong != s.pc) mismatch(s"pc (after $previous)", hex(s.pc), hex(c.pc.toLong))
+          if (c.inst.toLong != s.inst) mismatch("instruction word", hex(s.inst), hex(c.inst.toLong))
 
-        // Coverage
-        executed = executed.updated(s.name, executed.getOrElse(s.name, 0) + 1)
-        val offset = CoreModel.signed(CoreModel.u32(s.nextPc - s.pc))
-        if (s.name == "jal" || (s.name == "bne" && offset != 4)) {
-          val (low, high) = jumps.getOrElse(s.name, (0L, 0L))
-          jumps = jumps.updated(s.name, (math.min(low, offset), math.max(high, offset)))
+          // Register write
+          val hwWrite = if (c.rdWrite.toBoolean) Some((c.rd.toInt, c.rdData.toLong)) else None
+          (s.rdWrite, hwWrite) match {
+            case (Some((r, v)), Some((hr, hv))) =>
+              if (hr != r) mismatch("register write", s"x$r = ${hex(v)}", s"x$hr = ${hex(hv)}")
+              if (hv != v) mismatch(s"x$r", hex(v), hex(hv))
+            case (Some((r, v)), None)   => mismatch(s"x$r", hex(v), "no register write")
+            case (None, Some((hr, hv))) => fail(s"$where: expected no register write, actual x$hr = ${hex(hv)}")
+            case (None, None)           =>
+          }
+
+          if (s.load.isDefined != bus.read) mismatch("read enable", s.load.isDefined.toString, bus.read.toString)
+          for (addr <- s.load) {
+            if (bus.addr != addr) mismatch("load address", hex(addr), hex(bus.addr))
+            val word = model.loadWord(addr & ~3L)
+            if (bus.rdata != word) mismatch(s"mem[${hex(addr)}] read", hex(word), hex(bus.rdata))
+          }
+          if (s.store.isDefined != bus.write) mismatch("write enable", s.store.isDefined.toString, bus.write.toString)
+          for ((addr, data) <- s.store) {
+            if (bus.addr != addr) mismatch("store address", hex(addr), hex(bus.addr))
+            if (bus.mask != s.mask) mismatch("store mask", hex(s.mask), hex(bus.mask))
+            val bits = (0 until 4).filter(k => (s.mask & (1 << k)) != 0).map(k => 255L << (8 * k)).sum
+            if ((bus.data & bits) != data) mismatch(s"mem[${hex(addr)}]", hex(data), hex(bus.data & bits))
+          }
+
+          // Coverage
+          executed = executed.updated(s.name, executed.getOrElse(s.name, 0) + 1)
+          val offset = CoreModel.signed(CoreModel.u32(s.nextPc - s.pc))
+          if (s.name == "jal" || (s.name == "bne" && offset != 4)) {
+            val (low, high) = jumps.getOrElse(s.name, (0L, 0L))
+            jumps = jumps.updated(s.name, (math.min(low, offset), math.max(high, offset)))
+          }
+          previous = s"${CoreModel.describe(s.inst, s.pc, dut.extended)} at pc ${hex(s.pc)}"
+          halted = s.halt
+          if (halted && (now.read || now.write)) fail("younger memory access at halt")
         }
-        previous = s"${CoreModel.describe(s.inst, s.pc)} at pc ${hex(s.pc)}"
-        halted = s.halt
       }
     }
 
+    if (dut.pipeline) {
+      // The serializing halt flushes younger slots, with no cost before its own WB.
+      val expectedBubbles = 4 + hazards + 2 * (redirects - 1)
+      if (bubbles != expectedBubbles) fail(s"expected $expectedBubbles bubbles, actual $bubbles")
+      if (p.name == "tests/hazards" && (hazards != 2 || redirects != 3))
+        fail(s"expected 2 load-use stalls and 2 redirects plus halt, got $hazards and $redirects")
+    }
+    // Match the host's reaction to the marker. No younger access may escape.
+    dut.io.stall #= true
+    for (_ <- 0 until 3) {
+      dut.clockDomain.waitSampling()
+      if (
+        dut.io.commit.valid.toBoolean || dut.io.commit.rdWrite.toBoolean ||
+        dut.io.dbus.read.toBoolean || dut.io.dbus.write.toBoolean
+      )
+        fail("side effect while frozen after halt")
+    }
     // Final state. After the halt word's clock edge, every earlier write is visible.
     val errors = ArrayBuffer[String]()
     val regs = (0 until 32).map(i => dut.core.regFile.getBigInt(i).toLong)
