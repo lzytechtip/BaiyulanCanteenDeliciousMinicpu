@@ -11,16 +11,23 @@ import scala.sys.process._
 object Program {
   val swDir = new File("sw")
 
-  // Builds sw/<name>.S, e.g. build("tests/alu"), and returns its words.
+  // Builds sw/<name>.S, e.g. build("tests/arith"), and returns its words.
   // make only reassembles when the source changed.
   def build(name: String): Seq[BigInt] = {
-    val target = s"build/$name.hex"
-    val status = Process(Seq("make", "-s", target), swDir).!
-    require(status == 0, s"`make -C sw $target` failed; is riscv64-unknown-elf-gcc on PATH?")
-    readHex(new File(swDir, target))
+    buildMany(Seq(name)).head
   }
 
-  // Names of the sources in sw/<dir>/, e.g. list("tests") = Seq("tests/alu", "tests/branch", ...).
+  // Keep make's dependency checks but amortize process startup across a suite.
+  def buildMany(names: Seq[String]): Seq[Seq[BigInt]] = {
+    val targets = names.map(name => s"build/$name.hex")
+    for (batch <- targets.grouped(64)) {
+      val status = Process(Seq("make", "-s", "-j4") ++ batch, swDir).!
+      require(status == 0, "make -C sw failed; check the RISC-V GCC toolchain and diagnostics above")
+    }
+    targets.map(target => readHex(new File(swDir, target)))
+  }
+
+  // Names of the sources in sw/<dir>/, e.g. list("tests") = Seq("tests/arith", "tests/branch", ...).
   def list(dir: String): Seq[String] = {
     val files = Option(new File(swDir, dir).listFiles()).getOrElse(Array.empty[File])
     files.map(_.getName).filter(_.endsWith(".S")).sorted.map(n => s"$dir/${n.stripSuffix(".S")}").toSeq

@@ -4,21 +4,38 @@ import spinal.core._
 import spinal.core.sim._
 
 // The test circuit around the core, like the course's Logisim TOP: Core + IMEM + DMEM.
-// The program is plugged in from outside: the testbench writes it into IMEM (and clears DMEM)
+// The testbench loads IMEM and initializes DMEM (zero unless a test image is provided)
 // before each run, so one compiled simulation runs any number of programs.
 //
 //   IMEM: 1024 words (4 KiB) at 0x000-0xFFF, read combinationally at pc
 //   DMEM: 1024 words (4 KiB) at 0x000-0xFFF, read combinationally, written per byte at the
 //         rising clock edge. Addresses wrap around every 4 KiB (only bits 11..2 are used).
-case class CoreHarness() extends Component {
+case class CoreHarness(pipeline: Boolean = false, extended: Boolean = false, machine: Boolean = false)
+    extends Component {
   val io = new Bundle {
     val stall = in Bool ()
+    val irq = if (machine) in Bits (3 bits) else null
     val commit = out(Commit())
     // A copy of the core's data bus, so the testbench can watch every load and store.
     val dbus = out(DBus())
   }
 
-  val core = Core()
+  require(pipeline || (!extended && !machine))
+  val core: Component with CorePorts = if (pipeline) PipelineCore(extended, machine) else Core()
+  core match {
+    case p: PipelineCore =>
+      if (machine) {
+        p.irq := io.irq
+        p.holdEx.simPublic()
+      }
+      p.id.simPublic()
+      p.ex.simPublic()
+      p.mem.simPublic()
+      p.pc.simPublic()
+      p.loadUse.simPublic()
+      p.flush.simPublic()
+    case _ =>
+  }
   core.io.stall := io.stall
   io.commit := core.io.commit
   io.dbus := core.io.dbus

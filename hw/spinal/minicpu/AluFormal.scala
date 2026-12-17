@@ -16,7 +16,7 @@ object AluFormal extends App {
     .withBMC(2)
     .workspaceName("AluFormal")
     .doVerify(new Component {
-      val dut = FormalDut(Alu())
+      val dut = FormalDut(Alu(extended = true))
       anyseq(dut.io.op)
       anyseq(dut.io.a)
       anyseq(dut.io.b)
@@ -31,6 +31,18 @@ object AluFormal extends App {
       // the same, a - b cannot overflow and its sign bit tells.
       val less = (a(31) =/= b(31)) ? a(31) | difference(31)
 
+      val shift = b(4 downto 0).asUInt
+      val wide = a.asUInt.resize(33) - b.asUInt.resize(33)
+      when(dut.io.op === AluOp.SLTU) { assert(result === wide(32).asBits.resize(32)) }
+      when(dut.io.op === AluOp.XOR) { assert(result === ((a | b) & ~(a & b))) }
+      // Check each constant shift against a slice of a padded input.
+      for (n <- 0 until 32) {
+        when(shift === n) {
+          when(dut.io.op === AluOp.SLL) { assert(result === (a ## B(0, 32 bits)) (32 - n, 32 bits)) }
+          when(dut.io.op === AluOp.SRL) { assert(result === a.resize(64)(n, 32 bits)) }
+          when(dut.io.op === AluOp.SRA) { assert(result === a.asSInt.resize(64).asBits(n, 32 bits)) }
+        }
+      }
       when(dut.io.op === AluOp.ADD) { assert(result === (a.asUInt + b.asUInt).asBits) }
       when(dut.io.op === AluOp.SUB) { assert(result === difference.asBits) }
       when(dut.io.op === AluOp.AND) { assert(result === ~(~a | ~b)) }

@@ -3,12 +3,18 @@ package minicpu
 import spinal.core._
 import spinal.core.sim._
 
+// Common observation points for CoreHarness. No extra hardware ports.
+trait CorePorts { self: Component =>
+  val io: CoreIo
+  val regFile: Mem[Bits]
+}
+
 // Single-cycle RV32I core for the 13 base instructions:
 //   add sub and or slt addi andi ori slti lw sw bne jal
 // Every clock cycle executes one whole instruction: fetch, decode, register read, ALU, memory
 // access and register write all happen in the same cycle, and the PC and the register file
 // update at the rising clock edge that ends it. Ports: CoreBus.scala.
-case class Core() extends Component {
+case class Core() extends Component with CorePorts {
   val io = CoreIo()
 
   // A stalled cycle does nothing: the PC and the registers hold, no memory access, no commit.
