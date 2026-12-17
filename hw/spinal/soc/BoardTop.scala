@@ -1,0 +1,134 @@
+package soc
+
+import minicpu.Program
+import spinal.core._
+import spinal.lib._
+import spinal.lib.blackbox.xilinx.s7.{BUFG, MMCME2_BASE}
+
+// Board top level for the EGo1 (xc7a35tcsg324-1). Pins are in hw/vivado/soc/BoardTop.xdc.
+//
+//   clk       100 MHz oscillator (pin P17)
+//   sw[7:0]   slide switches, bit order of the official EGo1.xdc (sw[0] = pin P5)
+//             -> the switch register at 0xFFFF_F804
+//   led[15:0] <- the LED register at 0xFFFF_F800
+//   8 seven-segment digits <- the display register at 0xFFFF_F808, in hex; the decimal point of the
+//             rightmost digit lights once the program has halted
+//
+// Clock: the core is single cycle, so one cycle has to fit a whole instruction (fetch, register
+// read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
+// oscillator, so an MMCM makes 25 MHz (40 ns) from it, and the whole SoC, the display scan and the
+// switch synchronizer run on that one clock: there is no clock domain crossing inside.
+//
+// Reset: there is no reset button. FibTop relies on BOOT reset alone (registers start from their
+// init values when the FPGA is configured), but here that is not enough: the MMCM needs a while
+// after configuration to lock, and until it reports LOCKED its output clock is not guaranteed to
+// be clean (the frequency can be off, pulses can be too short), so registers clocked by it could
+// pick up garbage. So the SoC is held in reset until the MMCM is locked:
+//   - resetCtrl runs on the same 25 MHz clock with BOOT reset. Its two flip-flops start at
+//     "reset" when the FPGA is configured and release the reset two cycles after LOCKED goes
+//     high, in step with the clock (LOCKED itself is not synchronous to it).
+//   - The SoC domain resets from that signal. The core does nothing while its reset is active,
+//     so nothing is written to the data memory before the clock is stable.
+// If the MMCM ever lost lock, the SoC would go back to reset and restart the program from address 0.
+//
+// Constructor parameters (the defaults are the board's):
+//   program   words for the instruction memory, e.g. Program.build("programs/fib")
+//   useMmcm   false only in simulation: Verilator cannot simulate the MMCM, so the SoC then runs
+//             directly on `clk`
+//   scanBits  display scan speed (see SevenSegment); small in simulation
+case class BoardTop(program: Seq[BigInt], useMmcm: Boolean = true, scanBits: Int = 16) extends Component {
+  val io = new Bundle {
+    val clk = in Bool ()
+    val sw = in Bits (8 bits)
+    val led = out Bits (16 bits)
+    // Common cathode: a segment lights when its bit is high. Bit order {dp, g, f, e, d, c, b, a}.
+    // seg0 drives the left group of 4 digits, seg1 the right group.
+    val seg0, seg1 = out Bits (8 bits)
+    // Digit select, high enables. an(0..3): left group K1..K4, an(4..7): right group K1..K4.
+    val an = out Bits (8 bits)
+  }
+  noIoPrefix()
+
+  // 100 MHz in -> 25 MHz out. VCO = 100 MHz * 10 = 1000 MHz (allowed: 600..1200 MHz for this
+  // speed grade), output = 1000 MHz / 40 = 25 MHz.
+  val clocking = new Area {
+    val clk = Bool()
+    val locked = Bool()
+    val mmcm =
+      if (useMmcm)
+        MMCME2_BASE(
+          CLKIN1_PERIOD = 10.0,
+          CLKFBOUT_MULT_F = 10.0,
+          CLKOUT0_DIVIDE_F = 40.0,
+          REF_JITTER1 = 0.010
+        )
+      else null
+    if (useMmcm) {
+      BoardTop.integerGenerics(mmcm)
+      mmcm.CLKIN1 := io.clk
+      mmcm.CLKFBIN := mmcm.CLKFBOUT // internal feedback: no phase relation to the input is needed
+      mmcm.RST := False
+      mmcm.PWRDWN := False
+      clk := BUFG.on(mmcm.CLKOUT0) // onto a global clock network
+      locked := mmcm.LOCKED
+    } else {
+      clk := io.clk
+      locked := True
+    }
+  }
+
+  // Makes the SoC reset: high from configuration until two cycles after the MMCM has locked.
+  val resetCtrl = new ClockingArea(ClockDomain(clocking.clk, config = ClockDomainConfig(resetKind = BOOT))) {
+    val unlocked = !clocking.locked
+    val reset = BufferCC(unlocked, init = True)
+  }
+
+  val socCd = ClockDomain(
+    clock = clocking.clk,
+    reset = resetCtrl.reset,
+    frequency = FixedFrequency(BoardTop.socFrequency),
+    config = ClockDomainConfig(resetKind = ASYNC, resetActiveLevel = HIGH)
+  )
+
+  val system = new ClockingArea(socCd) {
+    // The switches are asynchronous to the clock: two flip-flops before use.
+    val sw = BufferCC(io.sw, init = B(0, 8 bits))
+
+    val soc = Soc(program)
+    soc.io.sw := sw
+    io.led := soc.io.led
+
+    val display = SevenSegment(scanBits)
+    display.io.value := soc.io.seg
+    display.io.dots := B(0, 7 bits) ## soc.io.halted
+    io.seg0 := display.io.seg0
+    io.seg1 := display.io.seg1
+    io.an := display.io.an
+  }
+}
+
+object BoardTop {
+  val socFrequency = 25 MHz
+
+  // The blackbox declares every MMCM divider as a Double, so the Verilog would read e.g.
+  // DIVCLK_DIVIDE(1.0). These are integer attributes of the Xilinx primitive: pass them as integers.
+  def integerGenerics(mmcm: MMCME2_BASE): Unit = {
+    val integerNames = Set("DIVCLK_DIVIDE") ++ (1 to 6).map(i => s"CLKOUT${i}_DIVIDE")
+    for (i <- mmcm.genericElements.indices) mmcm.genericElements(i) match {
+      case (name, d: Double) if integerNames.contains(name) =>
+        require(d.isWhole, s"MMCM attribute $name must be a whole number, got $d")
+        mmcm.genericElements(i) = (name, d.toInt)
+      case _ =>
+    }
+  }
+}
+
+// Generates hw/gen/soc/BoardTop.v with a program in the instruction memory:
+//   sbt "soc/runMain soc.BoardTopVerilog"               the board program sw/programs/fib.S
+//   sbt "soc/runMain soc.BoardTopVerilog tests/alu"     any other program, here sw/tests/alu.S
+object BoardTopVerilog extends App {
+  val name = args.headOption.getOrElse("programs/fib")
+  val program = Program.build(name)
+  Config.spinal.generateVerilog(BoardTop(program))
+  println(s"BoardTop.v generated with sw/$name.S (${program.size} words) in the instruction memory")
+}

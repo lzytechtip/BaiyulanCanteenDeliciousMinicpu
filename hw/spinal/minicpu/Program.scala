@@ -1,0 +1,44 @@
+package minicpu
+
+import java.io.File
+import scala.io.Source
+import scala.sys.process._
+
+// Programs for the core live in sw/ as assembly sources (sw/tests/*.S, sw/programs/*.S).
+// sw/Makefile assembles and links them with the RISC-V GCC toolchain into sw/build/<name>.hex:
+// one 32-bit word per line as 8 hex digits, the same format the course assembler writes.
+// The words are loaded into the instruction memory from address 0.
+object Program {
+  val swDir = new File("sw")
+
+  // Builds sw/<name>.S, e.g. build("tests/alu"), and returns its words.
+  // make only reassembles when the source changed.
+  def build(name: String): Seq[BigInt] = {
+    val target = s"build/$name.hex"
+    val status = Process(Seq("make", "-s", target), swDir).!
+    require(status == 0, s"`make -C sw $target` failed; is riscv64-unknown-elf-gcc on PATH?")
+    readHex(new File(swDir, target))
+  }
+
+  // Names of the sources in sw/<dir>/, e.g. list("tests") = Seq("tests/alu", "tests/branch", ...).
+  def list(dir: String): Seq[String] = {
+    val files = Option(new File(swDir, dir).listFiles()).getOrElse(Array.empty[File])
+    files.map(_.getName).filter(_.endsWith(".S")).sorted.map(n => s"$dir/${n.stripSuffix(".S")}").toSeq
+  }
+
+  // Reads a hex image: one word per line; blank lines and lines starting with # or // are skipped.
+  def readHex(file: File): Seq[BigInt] = {
+    val src = Source.fromFile(file)
+    try {
+      src
+        .getLines()
+        .map(_.trim)
+        .filter(l => l.nonEmpty && !l.startsWith("#") && !l.startsWith("//"))
+        .map { l =>
+          require(l.matches("[0-9a-fA-F]{1,8}"), s"$file: not a 32-bit hex word: '$l'")
+          BigInt(l, 16)
+        }
+        .toSeq
+    } finally src.close()
+  }
+}

@@ -51,3 +51,5 @@ hw/vivado/*/build/
 .Xil/
 vivado*.jou
 vivado*.str
+sw/build/
+sw/gen/

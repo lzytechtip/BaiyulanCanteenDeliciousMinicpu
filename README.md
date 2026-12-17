@@ -16,7 +16,7 @@
 
 ```
 ┌──────────────────────────── BoardTop ─────────────────────────────┐
-│  100 MHz 时钟、引脚、开关同步                                        │
+│  时钟（100 MHz 降到 25 MHz）、引脚、开关同步、数码管扫描             │
 │  ┌──────────────────────────── SoC ────────────────────────────┐  │
 │  │  ┌──────────┐  取指   ┌────────────┐                          │  │
 │  │  │          │ ──────▶ │ 指令存储器  │                          │  │
@@ -30,7 +30,7 @@
 
 - **Core**：只管执行指令，对外只有取指和读写数据两组接口，不知道板子上有什么。
 - **SoC**：把 Core、存储器和外设接起来。地址译码按地址把读写分给各个部件，外设都是**内存映射**（MMIO）的：程序往 LED 的地址 `sw` 就能点灯，从开关的地址 `lw` 就能读开关。
-- **BoardTop**：和 `FibTop` 同一个角色，只负责接线。
+- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及），把开关同步进来，扫描数码管，接引脚。
 
 ## 路线图
 
@@ -47,18 +47,62 @@
 
 ### 两条线的契约
 
-开工前两人一起定下来，之后改动要两边都同意：
+下面三项是 A、B 两条线的边界。之后要改，两边都要同意，并且同时改两边的代码、测试和这一节。
 
-- **Core 接口**：取指和读写数据各有哪些信号、复位后 PC 从哪里开始。有一个要先想清楚的问题：单周期 CPU 希望读存储器当拍就出结果，而 FPGA 的 BRAM 要晚一拍才出数据。
-- **地址表**：存储器和每个外设各占哪段地址。基础指令里没有 `lui`，只能靠 `x0` 加 12 位立即数直接寻址，所以外设的地址要放在 `0xFFFF_F800` 之后，用 `lw t0, -2048(x0)` 这样的指令就能访问。
-- **链接脚本**：GCC 链接时用的代码段、数据段起始地址，要和地址表一致。
+#### Core 接口
+
+定义在 [hw/spinal/minicpu/CoreBus.scala](hw/spinal/minicpu/CoreBus.scala)。Core 对外只有取指和数据两组总线，外加一个 `stall` 输入和一个 `commit` 输出：
+
+| 端口 | 信号 | 方向 | 含义 |
+|---|---|---|---|
+| `ibus` 取指 | `pc` | 出 | 要取的指令的字节地址 |
+| | `inst` | 入 | `pc` 处的指令，**当拍有效**（组合逻辑读） |
+| `dbus` 数据 | `addr` | 出 | 访存字节地址；`lw`、`sw` 的地址都按 4 字节对齐 |
+| | `read` | 出 | 本拍执行 `lw` |
+| | `write` | 出 | 本拍执行 `sw`，存储器在下一个时钟上升沿写入 |
+| | `wdata` | 出 | 写数据，已经放在它要写的字节通道上 |
+| | `wmask` | 出 | 字节写使能，第 i 位对应第 i 个字节（小端）；`sw` 时为 `1111` |
+| | `rdata` | 入 | `addr` 所在的对齐字，**当拍有效** |
+| `stall` | | 入 | 为 1 时 Core 本拍什么都不做：PC 和寄存器保持不变，`read`、`write`、`commit.valid` 都为 0。复位期间 Core 也是这样，不用另外拉高 `stall` |
+| `commit` | `valid` | 出 | 本拍有一条指令执行完 |
+| | `pc`、`inst` | 出 | 这条指令的地址和编码 |
+| | `rdWrite`、`rd`、`rdData` | 出 | 它写了哪个寄存器、写的什么值（写 x0 不算写） |
+
+- 复位（高电平有效）后 PC = `0x0000_0000`。
+- 两组总线都是组合逻辑读，单周期 CPU 当拍就能拿到指令和数据。所以 FPGA 上的存储器用 LUT 搭的分布式 RAM，不用 BRAM（BRAM 要晚一拍才出数据）。
+- `commit` 只给测试台、停机检测和调试用，不影响 Core 怎么执行。它对应课程模板里的 `regWriteEnable`、`regWriteAddress`、`regWriteData`。
+- **停机**：Core 把停机字 `0x00100073` 当空指令执行。运行 Core 的一方（仿真测试台或 SoC）看到 `commit` 提交了这个字，就认为程序结束了；SoC 之后一直拉高 `stall`，把 Core 冻住。
+- 13 条以外的指令，Core 也当空指令执行：不写寄存器、不写存储器，PC + 4。
+
+#### 地址表
+
+指令和数据放在两块独立的存储器里（哈佛结构），和课程模板一致：
+
+| 地址空间 | 地址 | 内容 |
+|---|---|---|
+| 取指（`ibus`） | `0x0000_0000`–`0x0000_0FFF` | IMEM，4 KB：程序从地址 0 开始放 |
+| 数据（`dbus`） | `0x0000_0000`–`0x0000_0FFF` | DMEM，4 KB：初值全为 0 |
+| 数据（`dbus`） | `0xFFFF_F800` | LED：写入值的低 16 位点亮 `led[15:0]`；读回低 16 位，高 16 位为 0 |
+| 数据（`dbus`） | `0xFFFF_F804` | 开关：只读，低 8 位是 `sw[7:0]`，其余位为 0 |
+| 数据（`dbus`） | `0xFFFF_F808` | 数码管：写入的 32 位数以十六进制显示在 8 位数码管上，可读回 |
+
+- 基础指令里没有 `lui`，所以外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管。
+- `0xFFFF_F80C`–`0xFFFF_FFFF` 留给以后的外设（UART 等）。读没有东西的地址得到 0，写入被忽略；取指超出 IMEM 也得到 0。
+- 外设寄存器按对齐的字译码，写入时也遵守 `wmask`，以后加了 `sb`、`sh` 可以直接用。
+
+#### 程序和链接脚本
+
+- 程序放在 `sw/`：`sw/tests/` 是 CPU 测试，`sw/programs/` 是上板运行的程序，都用汇编写（`.S`），用 RISC-V GCC（`-march=rv32i -mabi=ilp32`）汇编、链接，最后一条是 `.word 0x00100073`（上板常驻运行、不停机的程序除外）。
+- [sw/link.ld](sw/link.ld) 把代码段放在地址 0。DMEM 初值全为 0，`lw` 又读不到 IMEM，所以程序不能有已初始化的数据，链接时遇到 `.data`、`.rodata` 会直接报错。
+- `make -C sw` 为每个程序生成 `sw/build/<目录>/<名字>.hex`，每行一个 32 位字、写成 8 位十六进制，和课程汇编器的输出格式相同，所以课程汇编器生成的机器码也能直接装进来。同目录下还有反汇编 `.dump`，看波形时对照用。
+- 程序是**外挂**的：CPU 的测试台和 SoC 都在构造时把一个 `.hex` 装进 IMEM，换程序不用改硬件代码。Scala 里用 `minicpu.Program.build("tests/alu")` 汇编并读入一个程序。
 
 ### A 线：CPU 核
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| A0. 契约 | 和 B 线一起定 Core 接口 | 🚧 下一步 |
-| A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ⏳ |
+| A0. 契约 | 和 B 线一起定 Core 接口 | ✅ |
+| A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 仿真通过 |
 | A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | ⏳ |
 | A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | ⏳ |
 | A4. 扩展指令集 | M（乘除法）、Zicsr（CSR 和中断，B 线的外设会用到）…… | 🍰 |
@@ -67,8 +111,8 @@
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| B0. 契约 | 和 A 线一起定 Core 接口和地址表 | 🚧 下一步 |
-| B1. 三层骨架 | SoC + BoardTop：BRAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ⏳ |
+| B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
+| B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 仿真通过 |
 | B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | 🍰 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
@@ -77,7 +121,7 @@
 
 | 里程碑 | 需要 | 效果 |
 |---|---|---|
-| M1. 第一次上板 | A1 + B1 | 用 13 条基础指令写、GCC 汇编的斐波那契程序在 EGo1 上运行，开关输入，数码管显示 |
+| M1. 第一次上板 | A1 + B1 | 用 13 条基础指令写、GCC 汇编的斐波那契程序在 EGo1 上运行，开关输入，数码管显示。🚧 仿真已通过，等 Vivado 上板 |
 | M2. 跑 C 程序 | A3 + B2 | GCC 编译的 C 程序通过串口下载到流水线 CPU 上运行 |
 | M3. 白玉兰电脑 | A4 + B4 | 终极饼 |
 
@@ -88,15 +132,33 @@
 - **仿真验证**（`spinal.core.sim` + Verilator）：用 Scala 写参考模型当标准答案，逐周期比对，定向用例加随机用例。这是主要手段。
 - **形式化验证**（`spinal.core.formal` + SymbiYosys）：对 ALU、译码器这类小部件做有界模型检查（BMC），让工具在所有输入组合里找反例。
 
-A 线用 Scala 写的 RV32I 指令集模拟器作参考模型，逐条指令比对；B 线的每个外设单独仿真，BoardTop 的仿真和 `FibTopSim` 同一个思路。
+A 线用 Scala 写的指令集模拟器（`CoreModel`）作参考模型，逐条指令比对；B 线的每个部件单独仿真，BoardTop 的仿真和 `FibTopSim` 同一个思路。具体怎么跑见下面的 [miniCPU](#minicpu) 一节。
 
 ## 目录结构
 
 ```
 hw/
 ├── spinal/
-│   ├── minicpu/              （计划）A 线：CPU 核
-│   ├── soc/                  （计划）B 线：SoC 和 EGo1 板级顶层，依赖 minicpu
+│   ├── minicpu/              A 线：CPU 核
+│   │   ├── CoreBus.scala            两条线的契约：Core 的端口、复位 PC、停机字
+│   │   ├── Core.scala               单周期 CPU 核（13 条指令）
+│   │   ├── Alu.scala                ALU
+│   │   ├── AluFormal.scala          ALU 形式化验证
+│   │   ├── CoreModel.scala          参考模型：Scala 写的指令集模拟器
+│   │   ├── CoreHarness.scala        测试电路：Core + IMEM + DMEM，程序从外面装进来
+│   │   ├── CoreSim.scala            CPU 仿真：定向测试 + 随机程序，逐条指令比对
+│   │   ├── RandomProgram.scala      随机测试程序生成器
+│   │   └── Program.scala            调用 GCC 汇编 sw/ 里的程序并读入机器码
+│   ├── soc/                  B 线：SoC 和 EGo1 板级顶层，依赖 minicpu
+│   │   ├── MemoryMap.scala          IMEM、DMEM、地址译码、LED/开关/数码管寄存器
+│   │   ├── MemoryMapModel.scala     地址表的参考模型
+│   │   ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
+│   │   ├── Soc.scala                Core + MemoryMap + 停机
+│   │   ├── SocSim.scala             SoC 仿真：停机后冻结
+│   │   ├── SevenSegment.scala       数码管扫描
+│   │   ├── SevenSegmentSim.scala    数码管仿真
+│   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关同步、引脚
+│   │   └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
 │   │   ├── FibModel.scala           参考模型（仿真用）
@@ -104,15 +166,27 @@ hw/
 │   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
 │   │   └── FibTopSim.scala          板级顶层仿真
 │   └── initial/              SpinalHDL 模板自带的示例，留作参考
-├── vivado/fibcalculator/     上板用的文件
-│   ├── FibTop.xdc                   EGo1 引脚约束
-│   ├── FibTop_tb.v                  Vivado 仿真用的 Verilog testbench
-│   ├── build.tcl                    命令行综合、实现、生成比特流
-│   └── program.tcl                  命令行下载到板子
+├── vivado/
+│   ├── soc/                  miniCPU 上板用的文件
+│   │   ├── BoardTop.xdc             EGo1 引脚约束
+│   │   ├── build.tcl                命令行综合、实现、生成比特流
+│   │   └── program.tcl              命令行下载到板子
+│   └── fibcalculator/        热身项目上板用的文件
+│       ├── FibTop.xdc               EGo1 引脚约束
+│       ├── FibTop_tb.v              Vivado 仿真用的 Verilog testbench
+│       ├── build.tcl                命令行综合、实现、生成比特流
+│       └── program.tcl              命令行下载到板子
 └── gen/                      生成的 Verilog（不提交）
+sw/                           跑在 miniCPU 上的程序
+├── Makefile                  用 RISC-V GCC 汇编、链接，导出 .hex 机器码和 .dump 反汇编
+├── link.ld                   链接脚本：代码从地址 0 开始
+├── tests/                    CPU 测试程序，带手算的期望值
+├── programs/                 上板运行的程序：fib.S（斐波那契）、led_halt.S（测停机）
+└── build/                    make 的输出（不提交）
 reference/
 ├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
-└── Ego1_UserManual_v2.2.pdf  EGo1 用户手册
+├── Ego1_UserManual_v2.2.pdf  EGo1 用户手册
+└── SI100B-miniCPU-Project.pdf  课程的项目要求与评分标准
 AGENTS.md                     给 AI 编程助手看的项目说明（CLAUDE.md 引用它）
 ```
 
@@ -130,6 +204,86 @@ AGENTS.md                     给 AI 编程助手看的项目说明（CLAUDE.md 
 | GTKWave 或 Surfer（可选） | 看仿真波形 |
 
 仓库里也有 mill 的配置 `build.sc`，但平时用的是 sbt。
+
+## miniCPU
+
+下面的命令都在仓库根目录运行。仿真和生成 Verilog 时会自动调用 `make -C sw` 汇编要用的程序，不用先手动 make。
+
+### 仿真和形式化验证
+
+```sh
+sbt "minicpu/runMain minicpu.CoreSim"         # CPU：sw/tests/ 的定向测试 + 200 个随机程序
+sbt "minicpu/runMain minicpu.AluFormal"       # ALU 形式化验证（BMC），需要 sby 在 PATH 上
+sbt "soc/runMain soc.MemoryMapSim"            # 存储器和外设寄存器，直接驱动总线来测
+sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
+sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持
+sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED
+```
+
+`CoreSim` 是课程要求的 testbench。每个测试程序装进 `CoreHarness` 的 IMEM 后开始运行：
+
+1. **逐条比对**：CPU 每执行完一条指令，就和参考模型 `CoreModel` 执行同一条指令的结果比对，包括 PC、指令、写回的寄存器和值、`lw`/`sw` 的地址和数据。
+2. **停机后比对**：取到停机字后，32 个寄存器和整个 DMEM 都和参考模型比对一遍。
+3. **手算期望值**：再核对测试程序里手写的 `# expect:` 行，这是独立于参考模型的第二个答案来源。
+
+不一致时，报错会写出是哪个测试、哪个寄存器或地址，以及期望值和实际值，例如：
+
+```
+tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00000001, actual 0x00000000
+```
+
+波形在 `simWorkspace/<组件名>/test/wave.fst`，对照 `sw/build/` 下的 `.dump` 反汇编看。
+
+### 写测试程序
+
+在 `sw/tests/` 里新建一个 `.S` 文件，`CoreSim` 会自动把它加进来。下面的两行 `# expect:` 是手算的期望值：程序停机时 x10 应该等于 55，DMEM 地址 0x100 处的字应该等于 0x37（一行只写一个，后面不能再跟注释）。
+
+```asm
+# expect: x10 = 55
+# expect: mem[0x100] = 0x37
+
+        addi x10, x0, 55
+        addi x1, x0, 0x37
+        sw   x1, 0x100(x0)
+        .word 0x00100073        # 停机
+```
+
+只用课程汇编器也认识的写法：寄存器写成 `x0`–`x31`，只用 13 条指令（不用 `li`、`mv`、`j` 这些伪指令），除了 `.word` 不用其他伪操作，注释用 `#`。这样同一批测试以后也能拿来检查我们自己的 Python 汇编器。用了 13 条以外的指令时，参考模型会直接报错。
+
+### 生成 Verilog
+
+```sh
+sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S
+sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
+sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
+```
+
+程序的机器码直接写进 `BoardTop.v` 里 IMEM 的初值，所以 Vivado 只需要这一个 Verilog 文件。在板上换程序，要重新生成 Verilog，再重新综合。
+
+### 上板（EGo1）
+
+和斐波那契计算器的步骤一样，只是文件换成：
+
+- 图形界面：Design Sources 加入 `hw/gen/soc/BoardTop.v`，Constraints 加入 `hw/vivado/soc/BoardTop.xdc`。
+- 命令行：
+
+  ```sh
+  vivado -mode batch -source hw/vivado/soc/build.tcl     # 输出在 hw/vivado/soc/build/
+  vivado -mode batch -source hw/vivado/soc/program.tcl   # 下载 BoardTop.bit
+  ```
+
+整个 SoC 跑在 25 MHz 上。如果 `build.tcl` 报时序不满足（WNS < 0），就把 [BoardTop.scala](hw/spinal/soc/BoardTop.scala) 里的 `CLKOUT0_DIVIDE_F` 调大、`socFrequency` 相应调小（例如 50.0 对应 20 MHz），再重新生成 Verilog。
+
+### 板上操作（fib 程序）
+
+| 板上资源 | 作用 |
+|---|---|
+| 8 个拨码开关 | 输入 n，`sw[0]`（P5 引脚）是最低位 |
+| LED 0–7 | 显示 n |
+| 8 位数码管 | 十六进制显示 fib(n)，拨动开关后立刻更新 |
+| 最右边数码管的小数点 | 程序停机后点亮（fib 程序不停机，跑测试程序时才会亮） |
+
+开关值和数码管显示的对应关系和斐波那契计算器相同：10 → `00000037`，20 → `00001A6D`，47 → `B11924E1`。
 
 ## 热身项目：斐波那契计算器
 

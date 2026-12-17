@@ -22,7 +22,9 @@ def spinalProject(pkg: String) = Project(pkg, file(s"hw/spinal/$pkg"))
 
 lazy val initial = spinalProject("initial")
 lazy val fibcalculator = spinalProject("fibcalculator")
+lazy val minicpu = spinalProject("minicpu")
+lazy val soc = spinalProject("soc").dependsOn(minicpu)
 
 lazy val root = (project in file("."))
-  .aggregate(initial, fibcalculator)
+  .aggregate(initial, fibcalculator, minicpu, soc)
   .settings(name := "minicpu")

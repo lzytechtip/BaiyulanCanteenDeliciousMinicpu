@@ -1,6 +1,6 @@
 # AGENTS.md
 
-用 SpinalHDL（Scala）写的 miniCPU 课程项目（SI100B），目标板 EGo1（Xilinx Artix-7 `xc7a35tcsg324-1`）。指令集 RISC-V RV32I。斐波那契计算器已经上板跑通，用来打通工具链。现在两条线并行：A 线做 CPU 核（计划放在 `hw/spinal/minicpu/`），B 线做 SoC 和板级顶层（计划放在 `hw/spinal/soc/`）。路线图、三层架构和两条线的契约（Core 接口、地址表）都在 [README.md](README.md) 里，构建、仿真、上板的命令也在那里。
+用 SpinalHDL（Scala）写的 miniCPU 课程项目（SI100B），目标板 EGo1（Xilinx Artix-7 `xc7a35tcsg324-1`）。指令集 RISC-V RV32I。斐波那契计算器已经上板跑通，用来打通工具链。现在两条线并行：A 线做 CPU 核（`hw/spinal/minicpu/`），B 线做 SoC 和板级顶层（`hw/spinal/soc/`，依赖 minicpu）。跑在 CPU 上的程序在 `sw/`。路线图、三层架构和两条线的契约（Core 接口、地址表、程序约定）都在 [README.md](README.md) 里，构建、仿真、上板的命令也在那里。
 
 两条线的契约是 A、B 两线共同的边界：改动 Core 接口或地址表时，同时更新 README 里的契约一节，并把影响到的另一条线的代码和测试一起改好、跑通。
 
@@ -20,6 +20,7 @@
 
 - `EGo1.xdc`：官方引脚约束，覆盖板上全部外设。写或改任何 `hw/vivado/*/*.xdc` 时，每个引脚号和总线位序都逐条对照它。板上丝印的编号顺序和它相反，项目曾因照丝印接线把开关和 LED 的位序接反过。
 - `Ego1_UserManual_v2.2.pdf`：查外设的电气细节（例如数码管是共阴、段和位选都是高电平有效）、时钟频率（100 MHz）等。
+- `SI100B-miniCPU-Project.pdf`：课程的项目要求和评分标准：13 条指令的编码和语义、testbench 必须做到的事、上板验收的内容。
 
 ## 验证
 
@@ -34,10 +35,12 @@
 - 先跑定向用例（边界值、每条路径），再跑大量随机用例；用 `assert` 报错，最后打印 `... passed`。
 - 波形在 `simWorkspace/<组件名>/test/wave.fst`。
 
-CPU 的整体验证同样走这条路：Scala 写一个指令集模拟器作为参考模型，逐条指令比对寄存器和内存写入。CPU 必须满足 README“课程要求”一节的约定，其中两条直接决定测试怎么写：
+CPU 的整体验证同样走这条路：`minicpu/CoreSim.scala` 拿指令集模拟器 `CoreModel` 当参考模型，逐条指令比对寄存器和内存写入。CPU 必须满足 README“课程要求”一节的约定，其中两条直接决定测试怎么写：
 
 - 测试程序用 RISC-V GCC 工具链（`-march=rv32i -mabi=ilp32`）汇编、链接后导出机器码再装入，不手工编码指令。
 - 测试程序以 `.word 0x00100073` 结尾；仿真测试台在取到这条指令时停机，再检查寄存器和内存。CPU 不实现 `ebreak`。
+
+`sw/tests/` 和 `sw/programs/` 里的程序只用课程汇编器也认识的写法：寄存器写成 `x0`–`x31`，只用 13 条真指令，伪操作只有 `.word`（`sw/tests/unsupported/` 专测 13 条以外的指令，是唯一的例外）。这样同一批程序以后也能检查我们自己写的 Python 汇编器。测试程序另带手算的 `# expect:` 行，格式见 README“写测试程序”一节。
 
 ### 形式化验证
 
@@ -50,7 +53,7 @@ CPU 的整体验证同样走这条路：Scala 写一个指令集模拟器作为�
 
 ## 硬件写法约定
 
-- 板级顶层（`XTop`）用 `resetKind = BOOT`，不接复位键，寄存器靠 `init` 值在下载比特流时初始化。
+- 板级顶层（`XTop`）用 `resetKind = BOOT`，不接复位键，寄存器靠 `init` 值在下载比特流时初始化。用了 MMCM 的顶层例外：MMCM 锁定前输出的时钟不稳，它驱动的时钟域要一直复位到 LOCKED 之后，写法见 `soc/BoardTop.scala`。
 - 开关、按键等异步输入先过 `BufferCC` 再用。
 - 只为了让仿真跑得快的参数（分频系数、扫描位宽）做成顶层的构造参数，默认值是上板值，仿真里传小值。
 - 代码注释用英文；README 等文档用中文。格式按 `.scalafmt.conf`（`sbt scalafmtAll`）。
