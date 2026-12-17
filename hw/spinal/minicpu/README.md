@@ -1,14 +1,15 @@
 # A 线 CPU 核
 
-板级工程仍实例化 `Core()`。下表各核都使用 [CoreIo](CoreBus.scala)，没有新增端口或修改地址表。配置在生成硬件时确定。
+板级工程仍实例化 `Core()`。下表各核都使用 [CoreIo](CoreBus.scala)，地址表不变，只有 A4 在 CoreIo 之外另有三位 irq 输入。配置在生成硬件时确定。
 
 | 构造方式 | 指令范围 | 生成文件（hw/gen/minicpu/） |
 |---|---|---|
 | `Core()` | A1 单周期，13 条 | Core.v |
 | `PipelineCore()` | A2 五级流水线，13 条 | PipelineCore.v |
 | `PipelineCore(extended = true)` | A3 五级流水线，课程要求的 37 条 | PipelineCoreRv32i.v |
+| `PipelineCore(extended = true, machine = true)` | A4 在 A3 上增加 RV32M、六种 CSR 操作和机器模式子集 | MachineCore.v |
 
-两个基础配置将 13 条之外的编码当作空操作。扩展配置支持 RV32I 的算术、访存、跳转和分支，未实现 fence、ecall、ebreak 陷入、CSR、乘除法和中断。三种配置均由外部在提交 0x00100073 后拉高 stall。程序需保证指令按 4 字节对齐，半字和字按自然边界对齐。没有非对齐拆分或异常处理。寄存器堆沿用 A1 的异步读 RAM，复位清空流水线并重置 PC，不擦除寄存器 RAM。
+两个基础配置将 13 条之外的编码当作空操作。A3 支持 RV32I 的算术、访存、跳转和分支，未实现 fence、ecall、ebreak 陷入、CSR、乘除法和中断。四种配置均由外部在提交 0x00100073 后拉高 stall。程序需保证指令按 4 字节对齐，半字和字按自然边界对齐。非对齐访问不拆分，也不触发异常。寄存器堆沿用 A1 的异步读 RAM，复位清空流水线并重置 PC，不擦除寄存器 RAM。
 
 ## 运行
 
@@ -27,6 +28,18 @@ sbt "minicpu/runMain minicpu.CoreVerilog" \
 ```
 
 若 Verilator 5.050 编译 SpinalHDL 的仿真包装器时提示缺少 WData，可在运行前设置 `export SPINAL_VERILATOR_FLAGS="-CFLAGS -DWData=EData"`。本地 Windows MSYS2 使用 JDK 17、GCC 16、Verilator 5.050，另传 `-CFLAGS -std=c++17 -CFLAGS -O2`。生成文件含各自依赖的模块，综合时只选一个顶层对应的文件。
+
+### 一键回归
+
+在仓库根目录运行 `bash hw/spinal/minicpu/check.sh`，依次生成四个顶层、运行有界检查与仿真，最后用 Yosys 检查 MachineCore 的结构和算术单元。加参数 `../riscv-tests` 可以复跑下文的上游测试。脚本遇到失败即退出。
+
+单独调试 A4 时可按需选用以下命令。
+
+```sh
+sbt "minicpu/runMain minicpu.MachineVerilog" "minicpu/runMain minicpu.MulDivSim"
+sbt "minicpu/runMain minicpu.MachineSim" "minicpu/runMain minicpu.MachineStateSim"
+sbt "minicpu/runMain minicpu.MulDivFormal"
+```
 
 ## 数据通路
 
@@ -61,14 +74,59 @@ sbt "minicpu/runMain minicpu.CoreVerilog" \
 
 AluFormal 检查 10 种运算在 2 周期内的结果。PipelineFormal 在 9 周期内检查扩展核的总线读写互斥、写掩码、暂停、停机和 x0 约束。两者都是有界检查。
 
-## 复跑上游 rv32ui
+## A4 乘除法和中断
+
+### 乘除数据通路
+
+[MulDiv.scala](MulDiv.scala) 用同一个 64 位 work 寄存器和 5 位计数器完成八种 [RV32M 运算](https://docs.riscv.org/reference/isa/v20260120/unpriv/m-st-ext.html)。每拍处理一位，减少单拍需要串联的运算。硬件只用加减、移位、拼接和选择逻辑。脚本在 Yosys 技术映射前检查整个核，出现乘、除、取余或乘加单元就报错。仅仿真用的 [BigInt 参考模型](MulDivModel.scala) 直接按数学定义计算期望值。
+
+- MUL 取低 32 位，与有无符号无关。MULH、MULHSU、MULHU 分别按有符号与有符号、有符号与无符号、无符号与无符号处理。先取幅值，work 最低位决定高半部是否加上第二操作数，保留第 33 位进位并整体右移。最后按符号对完整 64 位积取补码，再选高半部。
+- DIV、DIVU、REM、REMU 使用恢复余数法。每步移入被除数最高位并试减，借位时保留试减前的余数、商位写 0，否则保留差、商位写 1。商向零截断，非零余数与被除数同号。除数为零时商为全 1，余数为原被除数。最小负数除以 −1 得 0x80000000，余数为 0。
+- EX 启动拍锁存前递后的输入，随后迭代 32 个有效拍，done 时结果进入 MEM。每条乘除指令额外等待 33 拍。等待时保持 IF、ID、EX，较老的 MEM、WB 可正常完成。外部 stall 连同迭代和 done 一起冻结。若改为每拍多位，需同时调整单元仿真、形式化倒计时、整核气泡计数和中断测试的等待拍数。
+
+**演示**　单跑 MulDivSim 后查看 `simWorkspace/MulDiv/test/wave.fst` 中的 start、busy、count、work、done 和 result。单元测试覆盖 648 组边界组合、4096 组随机输入，另检查暂停和复位恢复。[MulDivFormal](MulDivFormal.scala) 在 36 拍内检查握手延迟与暂停时的结果保持，算术结果由仿真比对。整核的 [machine_0](MachinePrograms.scala) 先加载 −9，乘 7 后立即存回 −63，再除以 7 得 −9，最后对 7 取余得 −2。这个序列同时检查加载等待、前递和负余数。
+
+### 机器模式子集
+
+[MachineState.scala](MachineState.scala) 实现 [Zicsr 的六种读改写形式](https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html)，以及 [机器模式](https://docs.riscv.org/reference/isa/v20240411/priv/machine.html) 中以下功能。
+
+| 寄存器 | 核内约定 |
+|---|---|
+| mstatus、mie、mip | MPP 固定为 M，支持 MIE、MPIE。mie 的 11、3、7 位可写，mip 对应位由外部电平驱动 |
+| mtvec、mepc、mcause、mtval、mscratch | 支持直接与向量入口，mepc 按 4 字节对齐。ECALL 原因为 11，未知 CSR 或写只读 CSR 原因为 2，后者将指令写入 mtval |
+| mcycle、minstret 及高半部 | 支持分半写入和 cycle、instret 的只读别名。前者统计未被外部暂停的周期，后者在 EX 确认指令不可取消时计数，含课程空操作，排除陷入和等待 |
+| mhartid | 只读，返回 0 |
+
+A4 独立输入 `irq[2:0]` 依次为外部、软件、定时器中断，优先级由高到低。未使用时接 0。输入须与 CPU 同步，保持到外部清除。向量模式下中断入口为基址加原因码的四倍，同步异常仍进基址。核内不产生定时信号，也不负责清除外部中断源。
+
+EX 发生中断时取消当前指令，保存其 PC，清空年轻指令。已经启动的乘除会先完成。MRET 恢复中断使能并从 mepc 重新取指。同步异常处理程序若要跳过致陷指令，需先将 mepc 加 4。课程停机字仍由外部处理，其他未实现的普通指令沿用空操作约定，未实现完整特权架构。
+
+[MachineStateSim](MachineStateSim.scala) 核对寄存器、提交 PC 序列和写存储次数。七组非零中断输入分别在乘法启动前、迭代中到达。前者返回 PC 24 重做乘法，后者返回 PC 28 执行存储。两种情况下地址 0 都只写入一次 49。
+
+### 比较资源占用
+
+生成 Verilog 后，用以下命令单独映射两个 CPU 顶层。Yosys 0.66 的一次结果如下，含完整 A4 的 CSR 和计数器开销。LC 是估算值，具体资源和最高频率仍需 Vivado 布局布线确认。
+
+| 顶层 | 估算 LC | 触发器 | RAM32M | DSP48E1 |
+|---|---:|---:|---:|---:|
+| PipelineCoreRv32i | 992 | 505 | 12 | 0 |
+| MachineCore | 1971 | 937 | 12 | 0 |
+
+```sh
+for top in PipelineCoreRv32i MachineCore; do
+  yosys -Q -p "read_verilog hw/gen/minicpu/$top.v; synth_xilinx -family xc7 -top $top -flatten; check -assert; stat -tech xilinx"
+done
+```
+
+## 复跑上游 rv32ui 和 rv32um
 
 ```sh
 git clone https://github.com/riscv-software-src/riscv-tests.git ../riscv-tests
 git -C ../riscv-tests checkout 61d7d4863db26c864aeeb84c8381b614b762085e
 sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests"
+sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests a4"
 ```
 
-[RiscvTestsSim.scala](RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。测试环境使用 [专用头文件](rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。仅此测试通过 [专用链接脚本](rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
+[RiscvTestsSim.scala](RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。第二条 sbt 命令在 A4 上运行上述 40 项及全部 8 项 rv32um。测试环境使用 [专用头文件](rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。仅此测试通过 [专用链接脚本](rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
 
 本次 A 线实现、测试和说明使用 OpenAI Codex 辅助编写及调试。报告需按实际分工记录 AI 使用情况和上游测试来源。

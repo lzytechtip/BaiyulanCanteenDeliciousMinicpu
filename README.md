@@ -109,7 +109,7 @@
 | A1. 基础指令 | 课程基础分要求的 13 条：`add` `sub` `and` `or` `slt` `addi` `andi` `ori` `slti` `lw` `sw` `bne` `jal`，单周期实现 | ✅ 已上板 |
 | A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | 仿真通过，未上板 |
 | A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | 仿真通过，未上板 |
-| A4. 扩展指令集 | M（乘除法）、Zicsr（CSR 和中断，B 线的外设会用到）…… | 🍰 |
+| A4. 扩展指令集 | [自研 RV32M 乘除法、六种 CSR 操作及机器模式中断](hw/spinal/minicpu/README.md#a4-乘除法和中断) | 核级仿真通过，未上板 |
 
 ### B 线：向单片机迈进
 
