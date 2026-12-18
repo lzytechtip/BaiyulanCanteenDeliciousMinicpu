@@ -34,14 +34,16 @@ import spinal.lib.blackbox.xilinx.s7.{BUFG, MMCME2_BASE}
 // If the MMCM ever lost lock, the SoC would go back to reset and restart the program from address 0.
 //
 // Constructor parameters (the defaults are the board's):
-//   program   words for the instruction memory, e.g. Program.build("programs/fib")
+//   program   the program's words, e.g. Program.build("programs/fib") (see Soc)
 //   coreKind  the CPU core (see CoreKind in Soc.scala)
+//   layout    the memory layout (see MemoryLayout)
 //   useMmcm   false only in simulation: Verilator cannot simulate the MMCM, so the SoC then runs
 //             directly on `clk`
 //   scanBits  display scan speed (see SevenSegment); small in simulation
 case class BoardTop(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
+    layout: MemoryLayout = MemoryLayout.default,
     useMmcm: Boolean = true,
     scanBits: Int = 16
 ) extends Component {
@@ -102,7 +104,7 @@ case class BoardTop(
     // The switches are asynchronous to the clock: two flip-flops before use.
     val sw = BufferCC(io.sw, init = B(0, 8 bits))
 
-    val soc = Soc(program, coreKind)
+    val soc = Soc(program, coreKind, layout)
     soc.io.sw := sw
     io.led := soc.io.led
 
@@ -131,24 +133,30 @@ object BoardTop {
   }
 }
 
-// Generates hw/gen/soc/BoardTop.v with a program in the instruction memory and a CPU core:
-//   sbt "soc/runMain soc.BoardTopVerilog"                  sw/programs/fib.S on the default core
+// Generates hw/gen/soc/BoardTop.v with a program, a CPU core and a memory layout:
+//   sbt "soc/runMain soc.BoardTopVerilog"                  sw/programs/fib.S, default core and layout
 //   sbt "soc/runMain soc.BoardTopVerilog tests/alu"        any other program, here sw/tests/alu.S
 //   sbt "soc/runMain soc.BoardTopVerilog single"           another core (single, pipeline, rv32i)
-//   sbt "soc/runMain soc.BoardTopVerilog tests/alu single" both
-// An argument that names a core picks the core; any other argument names the program.
+//   sbt "soc/runMain soc.BoardTopVerilog unified"          the unified layout, with sw/unified/fib_table.S
+//   sbt "soc/runMain soc.BoardTopVerilog unified/data unified rv32i"   all three
+// An argument that names a core picks the core, one that names a layout (harvard, unified) picks
+// the layout; any other argument names the program. A program must be linked for the layout:
+// sw/tests/ and sw/programs/ for harvard, sw/unified/ for unified.
 object BoardTopVerilog extends App {
-  val (coreArgs, programArgs) = args.toSeq.partition(a => CoreKind.byName(a).isDefined)
+  val (coreArgs, rest) = args.toSeq.partition(a => CoreKind.byName(a).isDefined)
+  val (layoutArgs, programArgs) = rest.partition(MemoryLayout.names.contains)
   require(
-    coreArgs.size <= 1 && programArgs.size <= 1,
-    s"expected at most one program and one core (${CoreKind.all.map(_.name).mkString(", ")}), got: ${args.mkString(" ")}"
+    coreArgs.size <= 1 && layoutArgs.size <= 1 && programArgs.size <= 1,
+    s"expected at most one program, one core (${CoreKind.all.map(_.name).mkString(", ")}) " +
+      s"and one layout (${MemoryLayout.names.mkString(", ")}), got: ${args.mkString(" ")}"
   )
   val coreKind = coreArgs.headOption.flatMap(CoreKind.byName).getOrElse(CoreKind.default)
-  val name = programArgs.headOption.getOrElse("programs/fib")
+  val layout = layoutArgs.headOption.flatMap(MemoryLayout.byName).getOrElse(MemoryLayout.default)
+  val name = programArgs.headOption.getOrElse(layout.defaultProgram)
   val program = Program.build(name)
-  Config.spinal.generateVerilog(BoardTop(program, coreKind))
+  Config.spinal.generateVerilog(BoardTop(program, coreKind, layout))
   println(
-    s"BoardTop.v generated with sw/$name.S (${program.size} words) in the instruction memory, " +
-      s"core: ${coreKind.name} (${coreKind.description})"
+    s"BoardTop.v generated with sw/$name.S (${program.size} words), " +
+      s"core: ${coreKind.name} (${coreKind.description}), layout: ${layout.name} (${layout.description})"
   )
 }

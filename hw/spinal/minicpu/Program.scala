@@ -7,7 +7,8 @@ import scala.sys.process._
 // Programs for the core live in sw/ as assembly sources (sw/tests/*.S, sw/programs/*.S).
 // sw/Makefile assembles and links them with the RISC-V GCC toolchain into sw/build/<name>.hex:
 // one 32-bit word per line as 8 hex digits, the same format the course assembler writes.
-// The words are loaded into the instruction memory from address 0.
+// The words are loaded into the instruction memory from address 0; programs in sw/unified/ are
+// images for the RAM of the SoC's unified memory layout instead (sw/Makefile, soc.UnifiedMemoryMap).
 object Program {
   val swDir = new File("sw")
 

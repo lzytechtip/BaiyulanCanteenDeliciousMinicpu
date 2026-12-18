@@ -9,7 +9,9 @@ import spinal.core.sim._
 //   1. sw/programs/fib.S: for several switch settings n, the LEDs show n and the display fib(n).
 //   2. sw/programs/led_halt.S: after the halt the display keeps FFFFAAAA with the rightmost
 //      decimal point lit (the halt indicator), and the LEDs keep 0x5555.
-// Both run once for every core the SoC can be built with (CoreKind.all).
+// Both run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
+//   3. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
+//      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
@@ -27,8 +29,8 @@ object BoardTopSim extends App {
   }
   assert(fib(47) == 0xb11924e1L)
 
-  def compile(program: String, kind: CoreKind) =
-    Config.sim.compile(BoardTop(Program.build(program), kind, useMmcm = false, scanBits = scanBits))
+  def compile(program: String, kind: CoreKind, layout: MemoryLayout = MemoryLayout.default) =
+    Config.sim.compile(BoardTop(Program.build(program), kind, layout, useMmcm = false, scanBits = scanBits))
 
   // What a person sees on the board: (LEDs, display value, decimal points with bit 0 = rightmost).
   case class Seen(leds: Long, value: Long, dots: Int) {
@@ -80,18 +82,24 @@ object BoardTopSim extends App {
     waited
   }
 
+  // Sets the switches to several n and checks that the board shows n on the LEDs and fib(n) on the
+  // display. 0 comes late: right after reset the board already shows 0, which proves nothing.
+  def checkFib(dut: BoardTop, what: String): Unit = {
+    val cd = ClockDomain(dut.io.clk)
+    dut.io.sw #= 0
+    cd.forkStimulus(period = 10)
+    for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
+      dut.io.sw #= n
+      // The fib programs never halt, so the halt dot stays off.
+      val cycles = waitFor(dut, cd, Seen(leds = n, value = fib(n), dots = 0), s"$what, sw=$n")
+      println(f"$what, sw=$n%3d: LEDs $n%3d, display ${fib(n)}%08x within $cycles cycles")
+    }
+  }
+
   for (kind <- CoreKind.all) {
-    // 1. Fibonacci. 0 comes late: right after reset the board already shows 0, which proves nothing.
+    // 1. Fibonacci.
     compile("programs/fib", kind).doSim(seed = 42) { dut =>
-      val cd = ClockDomain(dut.io.clk)
-      dut.io.sw #= 0
-      cd.forkStimulus(period = 10)
-      for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
-        dut.io.sw #= n
-        // fib.S never halts, so the halt dot stays off.
-        val cycles = waitFor(dut, cd, Seen(leds = n, value = fib(n), dots = 0), s"${kind.name} core, fib, sw=$n")
-        println(f"${kind.name} core, sw=$n%3d: LEDs $n%3d, display ${fib(n)}%08x within $cycles cycles")
-      }
+      checkFib(dut, s"${kind.name} core, fib")
       println(s"BoardTopSim fib passed on the ${kind.name} core")
     }
 
@@ -105,6 +113,13 @@ object BoardTopSim extends App {
       println(s"${kind.name} core, led_halt: halted, display FFFFAAAA with the halt dot, within $cycles cycles")
       println(s"BoardTopSim led_halt passed on the ${kind.name} core")
     }
+  }
+
+  // 3. Fibonacci from a table, in the unified layout.
+  val kind = CoreKind.PipelineRv32i
+  compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkFib(dut, s"unified layout, ${kind.name} core, fib_table")
+    println(s"BoardTopSim fib_table passed in the unified layout on the ${kind.name} core")
   }
 
   println("BoardTopSim passed")

@@ -42,6 +42,13 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `pipeline` | `PipelineCore()`：五级流水线，13 条 | |
 | `single` | `Core()`：单周期，13 条，M1 上板用的就是它 | |
 
+存储器的布局也在生成硬件时选（[MemoryLayout.scala](hw/spinal/soc/MemoryLayout.scala)），地址表见下面的[契约](#地址表)：
+
+| 名字 | 布局 | |
+|---|---|---|
+| `harvard` | 哈佛结构：IMEM 和 DMEM 分开，都从地址 0 开始，和课程模板一致 | 默认 |
+| `unified` | 统一内存：Boot ROM 在 0，程序镜像（代码和数据）在 RAM 的 `0x0001_0000`，取指和读写看到同一张地址表 | |
+
 ## 路线图
 
 两条线并行推进：**A 线**做 CPU 核，**B 线**做核以外的一切（SoC + BoardTop）。两条线在里程碑处汇合。
@@ -86,7 +93,9 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 #### 地址表
 
-指令和数据放在两块独立的存储器里（哈佛结构），和课程模板一致：
+存储器有两种布局，生成硬件时选（[MemoryLayout.scala](hw/spinal/soc/MemoryLayout.scala)），默认是哈佛布局。两种布局的外设地址相同，CPU 核也相同，只是存储器的接法不同。
+
+**哈佛布局（`harvard`，默认）**：指令和数据放在两块独立的存储器里，和课程模板一致。课程验收和 `sw/tests/`、`sw/programs/` 里的程序都按这张表写（例如 `led_halt.S` 里的 `sw x2, 256(x0)` 写的是 DMEM）。
 
 | 地址空间 | 地址 | 内容 |
 |---|---|---|
@@ -96,16 +105,46 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F804` | 开关：只读，低 8 位是 `sw[7:0]`，其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F808` | 数码管：写入的 32 位数以十六进制显示在 8 位数码管上，可读回 |
 
-- 基础指令里没有 `lui`，所以外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管。
-- `0xFFFF_F80C`–`0xFFFF_FFFF` 留给以后的外设（UART 等）。读没有东西的地址得到 0，写入被忽略；取指超出 IMEM 也得到 0。
-- 外设寄存器按对齐的字译码，写入时也遵守 `wmask`，以后加了 `sb`、`sh` 可以直接用。
+- `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
+- 取指超出 IMEM 得到 0。
+
+**统一布局（`unified`）**：端口分开、存储统一，和 Cortex-M 类似。`ibus` 和 `dbus` 共用一张地址表，同一个地址从两条总线看到的是同一个东西。为以后的串口加载和 C 程序打基础。
+
+| 地址 | 内容 | `ibus` 取指 | `dbus` 读 | `dbus` 写 |
+|---|---|---|---|---|
+| `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
+| `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
+| `0x0001_0000`–`0x0001_1FFF` | RAM，8 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
+| `0xFFFF_F800`、`F804`、`F808` | LED、开关、数码管，和哈佛布局相同 | 0 | ✓ | ✓（开关只读） |
+
+- Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
+- 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
+- 用 `sw` 写进 RAM 的字，从下一拍起就能被取指读到，所以 bootloader 可以先把程序写进 RAM 再跳过去。
+
+两种布局共同的规则：
+
+- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管。`0xFFFF_F80C`–`0xFFFF_FFFF` 留给以后的外设（UART 等）。
+- 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
+- 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 
 #### 程序和链接脚本
 
 - 程序放在 `sw/`：`sw/tests/` 是 CPU 测试，`sw/programs/` 是上板运行的程序，都用汇编写（`.S`），用 RISC-V GCC（`-march=rv32i -mabi=ilp32`）汇编、链接，最后一条是 `.word 0x00100073`（上板常驻运行、不停机的程序除外）。
-- [sw/link.ld](sw/link.ld) 把代码段放在地址 0。DMEM 初值全为 0，`lw` 又读不到 IMEM，所以程序不能有已初始化的数据，链接时遇到 `.data`、`.rodata` 会直接报错。
-- `make -C sw` 为每个程序生成 `sw/build/<目录>/<名字>.hex`，每行一个 32 位字、写成 8 位十六进制，和课程汇编器的输出格式相同，所以课程汇编器生成的机器码也能直接装进来。同目录下还有反汇编 `.dump`，看波形时对照用。
-- 程序是**外挂**的：CPU 的测试台和 SoC 都在构造时把一个 `.hex` 装进 IMEM，换程序不用改硬件代码。Scala 里用 `minicpu.Program.build("tests/alu")` 汇编并读入一个程序。
+- 每种布局有自己的链接脚本和程序目录：
+
+  | 布局 | 目录 | 链接脚本 | 内容 |
+  |---|---|---|---|
+  | 哈佛 | `sw/tests/`、`sw/programs/` | [sw/link.ld](sw/link.ld) | 代码段放在地址 0。DMEM 初值全为 0，`lw` 又读不到 IMEM，所以程序不能有已初始化的数据，链接时遇到 `.data`、`.rodata` 会直接报错 |
+  | 统一 | `sw/boot/` | [sw/link-boot.ld](sw/link-boot.ld) | Boot ROM 里的启动代码，从地址 0 开始。可以有 `.rodata`，不能有 `.data`、`.bss`（ROM 写不进去）。超过 1 KB 链接时报错 |
+  | 统一 | `sw/unified/` | [sw/link-unified.ld](sw/link-unified.ld) | 程序从 RAM 起始地址 `0x0001_0000` 开始，依次是 `.text`、`.rodata`、`.data`、`.bss`，`_stack_top` 是 RAM 末尾。总大小超过 8 KB 链接时报错 |
+
+- 统一布局的程序用完整的 RV32I 写，在 `rv32i` 核上运行，不受课程汇编器的写法限制（可以用 `lui`、`%hi`/`%lo`、`.rodata`、`.data` 等）。`# expect:` 行可以写寄存器，也可以写 `led`、`seg`（停机时 LED 和数码管寄存器的值）。
+- 改了 `romBytes`、`ramBytes`，要同时改链接脚本开头的 `__rom_size`、`__ram_size`。
+- **写入指令后再执行**：RISC-V 规定写完指令要执行 `fence.i` 才能保证取到新指令，但我们的核把 `fence.i` 当空指令。实际效果：
+  - 写完以后用跳转（`jal`、`jalr`、分支）跳过去执行，总能取到新指令，`sw` 后面紧跟 `jalr` 也可以。这是 bootloader 的用法，`sw/unified/copy_exec.S` 专门测这一点。
+  - 流水线核会提前取指：如果 `sw` 写的是紧跟在它后面的第 1–3 条指令，那几条已经取进流水线，执行的是旧内容；第 4 条起才是新内容。`fence.i` 在这里也不起作用。不要这样写程序。
+- `make -C sw` 为每个程序生成 `sw/build/<目录>/<名字>.hex`，每行一个 32 位字、写成 8 位十六进制，和课程汇编器的输出格式相同，所以课程汇编器生成的机器码也能直接装进来。哈佛布局的 `.hex` 只有代码段；统一布局的 `.hex` 是从存储器起始地址开始的完整镜像（代码、常量、有初值的数据）。同目录下还有反汇编 `.dump`，看波形时对照用。
+- 程序是**外挂**的：CPU 的测试台和 SoC 都在构造时把一个 `.hex` 装进存储器（哈佛布局装进 IMEM，统一布局装进 RAM），换程序不用改硬件代码。Scala 里用 `minicpu.Program.build("tests/alu")` 汇编并读入一个程序。
 
 ### A 线：CPU 核
 
@@ -125,7 +164,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
-| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ |
+| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）已做好，仿真通过，未上板；UART 和 bootloader 待做 |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | 🍰 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
 
@@ -179,14 +218,20 @@ hw/
 │   │       ├── PipelineFormal.scala     流水线的总线、暂停、停机和 x0 性质
 │   │       └── MulDivFormal.scala       乘除法器的握手和结果保持
 │   ├── soc/                  B 线：SoC 和 EGo1 板级顶层，依赖 minicpu
-│   │   ├── MemoryMap.scala          IMEM、DMEM、地址译码、LED/开关/数码管寄存器
-│   │   ├── Soc.scala                Core + MemoryMap + 停机，CoreKind 选核
+│   │   ├── MemoryLayout.scala       选存储器布局（MemoryLayout），两种布局共用的端口
+│   │   ├── MemoryMap.scala          哈佛布局：IMEM、DMEM、地址译码
+│   │   ├── UnifiedMemoryMap.scala   统一布局：Boot ROM、双端口 RAM、地址译码
+│   │   ├── Peripherals.scala        LED/开关/数码管寄存器，两种布局共用
+│   │   ├── Soc.scala                Core + 存储器 + 停机，CoreKind 选核
 │   │   ├── SevenSegment.scala       数码管扫描
 │   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关同步、引脚
 │   │   └── sim/
 │   │       ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
-│   │       ├── MemoryMapModel.scala     地址表的参考模型
-│   │       ├── SocSim.scala             SoC 仿真：停机后冻结
+│   │       ├── MemoryMapModel.scala     哈佛布局地址表的参考模型
+│   │       ├── UnifiedMemoryMapSim.scala    直接驱动总线测 UnifiedMemoryMap
+│   │       ├── UnifiedMemoryMapModel.scala  统一布局地址表的参考模型
+│   │       ├── PeripheralsModel.scala   外设寄存器的参考模型
+│   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
 │   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
@@ -211,9 +256,14 @@ hw/
 └── gen/                      生成的 Verilog（不提交）
 sw/                           跑在 miniCPU 上的程序
 ├── Makefile                  用 RISC-V GCC 汇编、链接，导出 .hex 机器码和 .dump 反汇编
-├── link.ld                   链接脚本：代码从地址 0 开始
+├── link.ld                   哈佛布局的链接脚本：代码从地址 0 开始
+├── link-boot.ld              统一布局 Boot ROM 的链接脚本：从地址 0 开始
+├── link-unified.ld           统一布局程序的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
 ├── tests/                    CPU 测试程序，带手算的期望值
 ├── programs/                 上板运行的程序：fib.S（斐波那契）、led_halt.S（测停机）
+├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
+├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
+│                             fib_table（查表的斐波那契，上板默认程序）
 └── build/                    make 的输出（不提交）
 reference/
 ├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
@@ -246,11 +296,16 @@ AGENTS.md                     给 AI 编程助手看的项目说明（CLAUDE.md 
 ```sh
 sbt "minicpu/runMain minicpu.CoreSim"         # CPU：sw/tests/ 的定向测试 + 200 个随机程序
 sbt "minicpu/runMain minicpu.AluFormal"       # ALU 形式化验证（BMC），需要 sby 在 PATH 上
-sbt "soc/runMain soc.MemoryMapSim"            # 存储器和外设寄存器，直接驱动总线来测
+sbt "soc/runMain soc.MemoryMapSim"            # 哈佛布局的存储器和外设寄存器，直接驱动总线来测
+sbt "soc/runMain soc.UnifiedMemoryMapSim"     # 统一布局的 Boot ROM、RAM 和外设寄存器，两组大小各测一遍
 sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
-sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）
-sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED（三种核各一遍）
+sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
+                                              #   统一布局跑 sw/unified/ 里带 # expect: 的程序（rv32i 核）
+sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED（三种核各一遍）；
+                                              #   统一布局跑 fib_table（rv32i 核）
 ```
+
+统一布局的 `SocSim` 每一拍都拿参考模型 `UnifiedMemoryMapModel` 比对取指、读写，并检查每条执行完的指令就是它所在地址此刻存着的字，所以 CPU 执行了被 `sw` 改写之前的旧指令会直接报错。停机后再核对 `# expect:` 行和整个 RAM。
 
 `CoreSim` 是课程要求的 testbench。每个测试程序装进 `CoreHarness` 的 IMEM 后开始运行：
 
@@ -288,10 +343,12 @@ tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00
 sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S，默认核 rv32i
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
+sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
+sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换程序：程序要在 sw/unified/ 里
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 
-程序的机器码直接写进 `BoardTop.v` 里 IMEM 的初值，所以 Vivado 只需要这一个 Verilog 文件。在板上换程序，要重新生成 Verilog，再重新综合。
+程序的机器码直接写进 `BoardTop.v` 里 IMEM（统一布局是 Boot ROM 和 RAM）的初值，所以 Vivado 只需要这一个 Verilog 文件。统一布局的 `fib_table` 在板上的操作和 fib 程序相同。在板上换程序，要重新生成 Verilog，再重新综合。
 
 ### 上板（EGo1）
 

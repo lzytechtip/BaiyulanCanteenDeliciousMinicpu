@@ -6,13 +6,19 @@ import spinal.core._
 // The system on chip: the CPU core and everything it talks to (MemoryMap), with no board details.
 // BoardTop adds the clock, the pins, the switch synchronizer and the display scan.
 //
-// `program` goes into the instruction memory (see MemoryMap), e.g. minicpu.Program.build("programs/fib").
-// `coreKind` picks the CPU core (see CoreKind below).
+// `program` is the program's words, e.g. minicpu.Program.build("programs/fib"). Where they go depends
+// on the layout: into the instruction memory at address 0 (harvard), or into the RAM at 0x0001_0000
+// (unified, see UnifiedMemoryMap).
+// `coreKind` picks the CPU core (see CoreKind below), `layout` the memory layout (see MemoryLayout).
 //
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
 // then keeps its registers, its PC and the memories exactly as they are.
-case class Soc(program: Seq[BigInt], coreKind: CoreKind = CoreKind.default) extends Component {
+case class Soc(
+    program: Seq[BigInt],
+    coreKind: CoreKind = CoreKind.default,
+    layout: MemoryLayout = MemoryLayout.default
+) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
     val led = out Bits (16 bits)
@@ -21,7 +27,7 @@ case class Soc(program: Seq[BigInt], coreKind: CoreKind = CoreKind.default) exte
   }
 
   val core = coreKind.build()
-  val memoryMap = MemoryMap(program)
+  val memoryMap = layout.build(program)
 
   core.io.ibus <> memoryMap.io.ibus
   core.io.dbus <> memoryMap.io.dbus
