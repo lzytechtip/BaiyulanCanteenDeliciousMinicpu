@@ -53,7 +53,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两条线并行推进：**A 线**做 CPU 核，**B 线**做核以外的一切（SoC + BoardTop）。两条线在里程碑处汇合。
 
-整体目标：**跑通 RISC-V GCC 工具链**。从第一个测试程序起，程序都用 GCC 工具链（`riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32`）汇编、链接，再导出机器码装进指令存储器，不手工编码指令。
+整体目标：**跑通 RISC-V GCC 工具链**。从第一个测试程序起，程序都用 GCC 工具链（`riscv-none-elf-gcc -march=rv32i -mabi=ilp32`，见[环境](#环境)）汇编、链接，再导出机器码装进指令存储器，不手工编码指令。
 
 ### 课程要求
 
@@ -119,7 +119,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|---|---|
 | `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
-| `0x0001_0000`–`0x0001_1FFF` | RAM，8 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
+| `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
 | `0xFFFF_F800`–`0xFFFF_F81C` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
@@ -157,9 +157,15 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   |---|---|---|---|
   | 哈佛 | `sw/tests/`、`sw/programs/` | [sw/link.ld](sw/link.ld) | 代码段放在地址 0。DMEM 初值全为 0，`lw` 又读不到 IMEM，所以程序不能有已初始化的数据，链接时遇到 `.data`、`.rodata` 会直接报错 |
   | 统一 | `sw/boot/` | [sw/link-boot.ld](sw/link-boot.ld) | Boot ROM 里的启动代码，从地址 0 开始。可以有 `.rodata`，不能有 `.data`、`.bss`（ROM 写不进去）。超过 1 KB 链接时报错 |
-  | 统一 | `sw/unified/` | [sw/link-unified.ld](sw/link-unified.ld) | 程序从 RAM 起始地址 `0x0001_0000` 开始，依次是 `.text`、`.rodata`、`.data`、`.bss`，`_stack_top` 是 RAM 末尾。总大小超过 8 KB 链接时报错 |
+  | 统一 | `sw/unified/`（汇编）、`sw/c/`（C） | [sw/link-unified.ld](sw/link-unified.ld) | 程序从 RAM 起始地址 `0x0001_0000` 开始，依次是 `.text`、`.rodata`、`.data`、`.tdata`、`.tbss`、`.bss`，`_stack_top` 是 RAM 末尾，栈从这里往下长。总大小超过 16 KB 链接时报错 |
 
 - 统一布局的程序用完整的 RV32I 写，在 `rv32i` 核上运行，不受课程汇编器的写法限制（可以用 `lui`、`%hi`/`%lo`、`.rodata`、`.data` 等）。`# expect:` 行可以写寄存器，也可以写 `led`、`seg`（停机时 LED 和数码管寄存器的值）。
+- C 程序（`sw/c/`）和 C 运行时（`sw/crt/`）一起编译、链接，标准库是 picolibc：
+  - `crt0.S` 是启动代码：设栈指针 `sp`、线程指针 `tp`（picolibc 把 `errno` 放在线程局部存储里），把 `.tbss`、`.bss` 清零，再调用 `main`。`main` 返回或调用 `exit()` 后停在停机字上，返回值在 `x10`。
+  - `board.c` 把串口接成 `stdin`、`stdout`、`stderr`：`printf` 往串口发，`getchar` 从串口收；输出的 `\n` 变成 `\r\n`，串口终端才会换行。
+  - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS` 等），C 程序 `#include "board.h"` 后直接读写。
+  - 只有 RV32I，乘除法由编译器换成 libgcc 的函数调用（`__mulsi3`、`__divsi3` 等），比硬件慢得多。
+  - `printf`/`scanf` 用 picolibc 的整数版：支持 `%d %u %x %c %s` 等，不支持 `%f`。默认版能打印浮点，但要多占约 12 KB。
 - 改了 `romBytes`、`ramBytes`，要同时改链接脚本开头的 `__rom_size`、`__ram_size`。
 - **写入指令后再执行**：RISC-V 规定写完指令要执行 `fence.i` 才能保证取到新指令，但我们的核把 `fence.i` 当空指令。实际效果：
   - 写完以后用跳转（`jal`、`jalr`、分支）跳过去执行，总能取到新指令，`sw` 后面紧跟 `jalr` 也可以。这是 bootloader 的用法，`sw/unified/copy_exec.S` 专门测这一点。
@@ -185,7 +191,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
-| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；bootloader 待做 |
+| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader 待做 |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | 🍰 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
 
@@ -260,7 +266,7 @@ hw/
 │   │       ├── AudioPwmSim.scala        音频仿真：逐拍比对模型，从引脚量脉宽还原出采样
 │   │       ├── AudioPwmModel.scala      AudioPwm 的逐拍参考模型
 │   │       ├── AudioStreams.scala       两个 MemoryMapSim 共用的音频寄存器检查
-│   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/
+│   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/ 和 sw/c/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
 │   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显、按键和音频的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
@@ -284,10 +290,10 @@ hw/
 │       └── program.tcl              命令行下载到板子
 └── gen/                      生成的 Verilog（不提交）
 sw/                           跑在 miniCPU 上的程序
-├── Makefile                  用 RISC-V GCC 汇编、链接，导出 .hex 机器码和 .dump 反汇编
+├── Makefile                  用 RISC-V GCC 汇编、编译、链接，导出 .hex 机器码和 .dump 反汇编
 ├── link.ld                   哈佛布局的链接脚本：代码从地址 0 开始
 ├── link-boot.ld              统一布局 Boot ROM 的链接脚本：从地址 0 开始
-├── link-unified.ld           统一布局程序的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
+├── link-unified.ld           统一布局程序（汇编和 C）的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
 ├── tests/                    CPU 测试程序，带手算的期望值
 ├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、tone.S（音调）、
 │                             play.S（放电脑串口送来的歌）、led_halt.S（测停机）
@@ -296,6 +302,8 @@ sw/                           跑在 miniCPU 上的程序
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
+├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）
+├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
 reference/
 ├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
@@ -312,12 +320,25 @@ AGENTS.md                     给 AI 编程助手看的项目说明（CLAUDE.md 
 |---|---|
 | JDK（本地用 17）和 [sbt](https://www.scala-sbt.org/) | 编译 SpinalHDL、生成 Verilog |
 | [Verilator](https://www.veripool.org/verilator/) | SpinalHDL 仿真 |
-| RISC-V GCC 工具链（`riscv64-unknown-elf-gcc`，Ubuntu 上装 `gcc-riscv64-unknown-elf`） | 汇编、编译、链接测试程序 |
+| RISC-V GCC 工具链（`riscv-none-elf-gcc` + picolibc，按下面的步骤自己编译） | 汇编、编译、链接测试程序和 C 程序 |
 | [SymbiYosys](https://github.com/YosysHQ/sby)（例如装 [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build)） | SpinalHDL 形式化验证 |
 | Vivado | 综合、实现、下载到板子 |
 | GTKWave 或 Surfer（可选） | 看仿真波形 |
 
 仓库里也有 mill 的配置 `build.sc`，但平时用的是 sbt。
+
+**编译 RISC-V GCC 工具链**：用助教的 [GCCNone](https://github.com/liyuxuan3003/GCCNone)，它下载 binutils 2.45、GCC 15.2.0、picolibc 1.8.10 的源码并编译，装到 `/opt/riscv-none-elf`，里面有 `rv32i/ilp32` 的库。
+
+```sh
+sudo apt install build-essential libgmp-dev libmpfr-dev libmpc-dev meson ninja-build texinfo
+sudo mkdir -p /opt/riscv-none-elf && sudo chown $USER:$USER /opt/riscv-none-elf
+git clone https://github.com/liyuxuan3003/GCCNone.git && cd GCCNone
+PATH="$PATH:/opt/riscv-none-elf/bin" make JOBS=3     # 编 picolibc 时要在 PATH 上找到刚装好的 gcc
+echo 'export PATH="$PATH:/opt/riscv-none-elf/bin"' >> ~/.zprofile   # bash 用 ~/.profile
+```
+
+- `JOBS` 是并行编译的任务数。GCC 有几个源文件编译时每个要占好几 GB 内存，并行太多会被系统杀掉（报 `Killed signal terminated program cc1plus`）；WSL 默认 8 GB 内存，用 3。中途失败了改小 `JOBS` 重跑 `make`，会接着编。
+- `sw/Makefile` 和 `Program.scala` 先在 PATH 上找 `riscv-none-elf-gcc`，找不到就用 `/opt/riscv-none-elf/bin/` 里的，所以 PATH 没设好也能用。想换别的工具链，`make -C sw CROSS=<前缀>`。
 
 ## miniCPU
 
@@ -334,7 +355,7 @@ sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
 sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满、两个方向同时随机收发
 sbt "soc/runMain soc.AudioPwmSim"             # 音频：逐拍比对模型，从引脚的脉宽检查放出的采样和顺序
 sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
-                                              #   统一布局跑 sw/unified/ 里带 # expect: 的程序（rv32i 核）
+                                              #   统一布局跑 sw/unified/ 和 sw/c/ 里带 expect: 的程序（rv32i 核）
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
                                               #   跑 echo：从串口发 256 个字节，检查原样发回；
                                               #   跑 buttons：按下 32 种按键组合，看 LED 和数码管；
@@ -344,7 +365,7 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   统一布局跑 fib_table（rv32i 核）
 ```
 
-统一布局的 `SocSim` 每一拍都拿参考模型 `UnifiedMemoryMapModel` 比对取指、读写，并检查每条执行完的指令就是它所在地址此刻存着的字，所以 CPU 执行了被 `sw` 改写之前的旧指令会直接报错。停机后再核对 `# expect:` 行和整个 RAM。
+统一布局的 `SocSim` 每一拍都拿参考模型 `UnifiedMemoryMapModel` 比对取指、读写，并检查每条执行完的指令就是它所在地址此刻存着的字，所以 CPU 执行了被 `sw` 改写之前的旧指令会直接报错。程序发给串口的字节都记下来。停机后再核对 `expect:` 行（包括串口输出）和整个 RAM。
 
 `CoreSim` 是课程要求的 testbench。每个测试程序装进 `CoreHarness` 的 IMEM 后开始运行：
 
@@ -376,6 +397,31 @@ tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00
 
 只用课程汇编器也认识的写法：寄存器写成 `x0`–`x31`，只用 13 条指令（不用 `li`、`mv`、`j` 这些伪指令），除了 `.word` 不用其他伪操作，注释用 `#`。这样同一批测试以后也能拿来检查我们自己的 Python 汇编器。用了 13 条以外的指令时，参考模型会直接报错。
 
+### 写 C 程序
+
+在 `sw/c/` 里新建一个 `.c` 文件，`SocSim` 会自动把它加进来，在统一布局的 rv32i 核上运行。仿真里开关是 `0x3c`，按键是 `0x0a`。期望值写在 `//` 注释里，一行一个：
+
+```c
+// expect: uart = "sum=55\r\n"
+// expect: led = 0x37
+// expect: x10 = 0
+#include <stdio.h>
+#include "board.h"
+
+int main(void) {
+  int sum = 0;
+  for (int i = 1; i <= 10; i++) sum += i;
+  printf("sum=%d\n", sum);
+  LED = 0x37;
+  return 0;
+}
+```
+
+- `uart = "..."` 是程序发给串口的内容，可以写好几行，按顺序拼起来比对，必须和实际输出一字不差。转义写法和 C 一样（`\r`、`\n`、`\\`、`\"`、`\x41`）。注意 `printf` 的 `\n` 实际发出的是 `\r\n`。没有 `uart` 行，就要求程序什么都不发。
+- `led`、`seg` 是停机时 LED 和数码管寄存器的值，`x10` 是 `main` 的返回值，写法和汇编测试的 `# expect:` 相同。
+- `sw/c/hello.c` 是完整的例子：`printf`、有符号乘除法、`.rodata`/`.data`/`.bss`、递归和 `errno` 都用到了。
+- 只编译不仿真：`make -C sw build/c/hello.hex`，反汇编（夹着 C 源码）在 `sw/build/c/hello.dump`。
+
 ### 生成 Verilog
 
 ```sh
@@ -387,7 +433,8 @@ sbt "soc/runMain soc.BoardTopVerilog programs/play"     # 放歌，见下面"板
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
 sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
-sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换程序：程序要在 sw/unified/ 里
+sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换程序：程序要在 sw/unified/ 或 sw/c/ 里
+sbt "soc/runMain soc.BoardTopVerilog c/hello unified"        # C 程序，见下面"板上操作（hello 程序：C）"
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 
@@ -436,6 +483,20 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 | 8 位数码管 | 一共收到了多少个字节，十六进制 |
 
 终端里看不到字时，看数码管：数字在增加，说明板子收到了，问题在发送方向；数字不动，说明板子没收到，先检查端口和波特率。
+
+### 板上操作（hello 程序：C）
+
+用 `c/hello unified` 生成 Verilog 再综合。程序一开始运行就往串口打印 5 行，然后停机，只打印这一次，所以**先打开串口终端**（设置和 echo 程序相同），再用 `program.tcl` 下载。终端里应该看到：
+
+```
+Hello from C on miniCPU!
+sw=60 sw*sw=3600 1000/sw=16 1000%sw=40 -1000/sw=-16 -1000%sw=-40
+fib(12)=144 sum=140 counter=240
+strtol: 2147483647 errno=34
+hex: beef 00C0FFEE neg: -42
+```
+
+第 2、3 行的数字取决于下载时开关拨成多少，上面是开关为 `0x3c`（`sw[5:2]` 拨上）时的结果。开关全为 0 时第 2 行是 `sw=0 sw*sw=0 1000/sw=-1 1000%sw=1000 -1000/sw=1 -1000%sw=-1000`：C 语言里除以 0 没有规定结果，libgcc 的除法按 RISC-V 除法指令的规定算（商全 1，即 −1；余数等于被除数），被除数是负数时再把符号加回去，所以商变成 1。停机后 LED 显示 `0xf0`（LED 4–7 亮），数码管显示 sw × sw 的十六进制，最右边的小数点亮。
 
 ### 板上操作（buttons 程序）
 

@@ -1,6 +1,6 @@
-# Assembles and links the programs for the miniCPU with the RISC-V GCC toolchain.
+# Assembles, compiles and links the programs for the miniCPU with the RISC-V GCC toolchain.
 #
-#   make                          build every program in tests/, programs/, boot/ and unified/
+#   make                          build every program in tests/, programs/, boot/, unified/ and c/
 #   make build/tests/alu.hex      build one program (this is what Program.build in Scala runs)
 #   make clean
 #
@@ -9,8 +9,10 @@
 #   unified   boot/               link-boot.ld: the boot ROM at address 0
 #             unified/            link-unified.ld: the program image in RAM from 0x0001_0000,
 #                                 with .rodata, .data and .bss
+#             c/                  C programs, linked like unified/ with the C runtime in crt/
+#                                 (startup code, serial port as stdin/stdout) and picolibc
 #
-# For each <dir>/<name>.S the outputs go to build/<dir>/:
+# For each <dir>/<name>.S (or c/<name>.c) the outputs go to build/<dir>/:
 #   <name>.elf    the linked program
 #   <name>.hex    the memory image, one 32-bit word per line as 8 hex digits (same format as the
 #                 course assembler's output). Harvard: .text, for the instruction memory from
@@ -18,7 +20,9 @@
 #                 of the boot ROM or of the RAM.
 #   <name>.dump   disassembly with addresses, to read along with a waveform
 
-CROSS   ?= riscv64-unknown-elf-
+# The toolchain built from the TA's GCCNone (README, "工具"): riscv-none-elf-gcc with picolibc.
+# Taken from PATH, or else from where GCCNone installs it.
+CROSS   ?= $(if $(shell command -v riscv-none-elf-gcc),,/opt/riscv-none-elf/bin/)riscv-none-elf-
 CC      := $(CROSS)gcc
 OBJCOPY := $(CROSS)objcopy
 OBJDUMP := $(CROSS)objdump
@@ -35,8 +39,17 @@ UNIFIED_ASFLAGS := -march=rv32i_zifencei -mabi=ilp32
 # executable; ld would warn about that on every program.
 UNIFIED_LDFLAGS := -nostdlib -nostartfiles -Wl,--no-warn-rwx-segments
 
+# C programs: rv32i, so multiplication and division are calls into libgcc. picolibc's printf and
+# scanf are the integer-only versions (no %f), which are about 12 KB smaller than the default ones.
+# --gc-sections drops the functions and data no one uses.
+C_CFLAGS  := -march=rv32i -mabi=ilp32 -Os -g -Wall -Wextra -ffunction-sections -fdata-sections -Icrt
+C_LDFLAGS := -nostartfiles -Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,-T,link-unified.ld \
+             -Wl,--defsym=vfprintf=__i_vfprintf -Wl,--defsym=vfscanf=__i_vfscanf
+CRT       := crt/crt0.S crt/board.c
+
 SRCS := $(wildcard tests/*.S programs/*.S boot/*.S unified/*.S)
-HEXS := $(SRCS:%.S=build/%.hex)
+CSRCS := $(wildcard c/*.c)
+HEXS := $(SRCS:%.S=build/%.hex) $(CSRCS:%.c=build/%.hex)
 
 all: $(HEXS)
 
@@ -53,6 +66,10 @@ build/boot/%.elf: boot/%.S link-boot.ld
 build/unified/%.elf: unified/%.S link-unified.ld
 	@mkdir -p $(@D)
 	$(CC) $(UNIFIED_ASFLAGS) $(UNIFIED_LDFLAGS) -Wl,-T,link-unified.ld -o $@ $<
+
+build/c/%.elf: c/%.c $(CRT) crt/board.h link-unified.ld
+	@mkdir -p $(@D)
+	$(CC) $(C_CFLAGS) $(C_LDFLAGS) -o $@ $(CRT) $<
 
 # od prints each 4-byte group as a number in the host's byte order. RISC-V and x86 are both
 # little endian, so the numbers are exactly the instruction words.
@@ -73,6 +90,11 @@ build/unified/%.hex: build/unified/%.elf
 	$(OBJCOPY) -O binary $< build/unified/$*.bin
 	od -An -v -tx4 -w4 build/unified/$*.bin | tr -d ' ' > $@
 	$(OBJDUMP) -D -j .text -j .rodata -j .data $< > build/unified/$*.dump
+
+build/c/%.hex: build/c/%.elf
+	$(OBJCOPY) -O binary $< build/c/$*.bin
+	od -An -v -tx4 -w4 build/c/$*.bin | tr -d ' ' > $@
+	$(OBJDUMP) -d -S $< > build/c/$*.dump
 
 clean:
 	rm -rf build

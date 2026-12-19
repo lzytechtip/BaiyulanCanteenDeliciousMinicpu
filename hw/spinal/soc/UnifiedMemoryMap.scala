@@ -9,7 +9,7 @@ import spinal.lib._
 //
 //   0x0000_0000-0x0000_03FF  boot ROM, 1 KiB: fetch and load; stores are ignored.
 //                            Holds the boot code (sw/boot/boot.S), which jumps to the RAM.
-//   0x0001_0000-0x0001_1FFF  RAM, 8 KiB: fetch, load and byte-masked store. Starts with the
+//   0x0001_0000-0x0001_3FFF  RAM, 16 KiB: fetch, load and byte-masked store. Starts with the
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
 //   0xFFFF_F800-0xFFFF_F81C  LED, switch, display, UART, button and audio registers (see Peripherals): dbus
@@ -90,7 +90,7 @@ case class UnifiedMemoryMap(
 object UnifiedMemoryMap {
   val ramBase = 0x00010000L
   val defaultRomBytes = 1024
-  val defaultRamBytes = 8192
+  val defaultRamBytes = 16384
   // The boot code in the boot ROM: sw/boot/boot.S.
   val bootProgram = "boot/boot"
 

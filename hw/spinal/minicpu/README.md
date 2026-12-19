@@ -13,7 +13,7 @@
 
 ## 运行
 
-在仓库根目录使用项目的 sbt 1.10.2、Scala 2.13.14 和 SpinalHDL 1.12.3。课程验收环境要求 Linux、JDK 21、Verilator 5.020 以上。还需 GNU Make、C++ 编译器、riscv64-unknown-elf-gcc 和对应 binutils。形式化检查需要 sby、Yosys 和 SMT 求解器。
+在仓库根目录使用项目的 sbt 1.10.2、Scala 2.13.14 和 SpinalHDL 1.12.3。课程验收环境要求 Linux、JDK 21、Verilator 5.020 以上。还需 GNU Make、C++ 编译器、riscv-none-elf-gcc 和对应 binutils（编译方法见[根目录 README 的“环境”一节](../../../README.md#环境)）。形式化检查需要 sby、Yosys 和 SMT 求解器。
 
 ```sh
 sbt "minicpu/runMain minicpu.CoreSim" \

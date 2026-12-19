@@ -25,7 +25,7 @@ object RiscvTestsSim extends App {
     val source = new File(isa, s"$suite/$name.S")
     val elf = new File(out, s"$name.elf")
     val gcc = Seq(
-      "riscv64-unknown-elf-gcc",
+      Program.crossPrefix + "gcc",
       if (isM) "-march=rv32im" else "-march=rv32i",
       "-mabi=ilp32",
       "-nostdlib",
@@ -40,7 +40,7 @@ object RiscvTestsSim extends App {
     require(Process(gcc).! == 0, s"failed to compile $source")
     def section(id: String): Seq[BigInt] = {
       val file = new File(out, s"$name.$id.bin")
-      val cmd = Seq("riscv64-unknown-elf-objcopy", "-O", "binary", "-j", "." + id, elf.getPath, file.getPath)
+      val cmd = Seq(Program.crossPrefix + "objcopy", "-O", "binary", "-j", "." + id, elf.getPath, file.getPath)
       require(Process(cmd).! == 0, s"failed to read $id from $elf")
       Files.readAllBytes(file.toPath).grouped(4).map(bytes => BigInt(1, bytes.reverse)).toVector
     }

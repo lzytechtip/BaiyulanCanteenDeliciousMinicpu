@@ -13,12 +13,13 @@ import scala.io.Source
 //    (CoreKind.all). Checks the halt: once the halt word commits, `halted` goes high, the core is
 //    frozen, and the LED and display registers keep the values the program wrote.
 //
-// 2. Unified layout: every program in sw/unified/ with "# expect:" lines, on the rv32i core. The
-//    core starts in the boot ROM, which jumps to the program in RAM. Every cycle the fetch, the
-//    loads and the stores are compared with UnifiedMemoryMapModel, and every instruction that
-//    commits must be the word the memory holds at its address at that moment, so the core never
-//    runs a stale copy of an instruction that a store has replaced. At the halt: the hand-written
-//    expectations (registers, LEDs, display) and the whole RAM against the model.
+// 2. Unified layout: every program in sw/unified/ (assembly) and sw/c/ (C) with "expect:" lines,
+//    on the rv32i core. The core starts in the boot ROM, which jumps to the program in RAM. Every
+//    cycle the fetch, the loads and the stores are compared with UnifiedMemoryMapModel, and every
+//    instruction that commits must be the word the memory holds at its address at that moment, so
+//    the core never runs a stale copy of an instruction that a store has replaced. The bytes the
+//    program sends to the UART are collected. At the halt: the hand-written expectations
+//    (registers, LEDs, display, UART output) and the whole RAM against the model.
 object SocSim extends App {
   val program = Program.build("programs/led_halt")
   require(program.last == CoreBus.haltWord, "led_halt.S must end with the halt word")
@@ -101,49 +102,101 @@ object SocSim extends App {
 
   println("SocSim passed")
 
-  // What a "# expect:" line in sw/unified/ checks: a register x0..x31, or the LED or display register.
+  // What an "expect:" line in sw/unified/ (after #) or sw/c/ (after //) checks: a register x0..x31,
+  // or the LED or display register.
   case class UnifiedExpectation(target: String, value: Long, text: String)
 
-  def unifiedExpectations(file: File): Seq[UnifiedExpectation] = {
-    val ExpectLine = """\s*#\s*expect:\s*(x\d+|led|seg)\s*=\s*(\S+)\s*""".r
+  // All the expectations of a program. `uart` is everything it must send to the UART, in order: the
+  // strings of its 'expect: uart = "..."' lines put together, empty when there are none.
+  case class UnifiedExpectations(values: Seq[UnifiedExpectation], uart: String) {
+    def isEmpty: Boolean = values.isEmpty && uart.isEmpty
+  }
+
+  def unifiedExpectations(file: File): UnifiedExpectations = {
+    val ValueLine = """\s*(?:#|//)\s*expect:\s*(x\d+|led|seg)\s*=\s*(\S+)\s*""".r
+    val UartLine = """\s*(?:#|//)\s*expect:\s*uart\s*=\s*"(.*)"\s*""".r
     val src = Source.fromFile(file)
     val lines =
       try src.getLines().toList
       finally src.close()
-    lines.zipWithIndex.collect {
-      case (line, i) if line.contains("expect:") =>
-        line match {
-          case ExpectLine(target, value) if !target.startsWith("x") || target.drop(1).toInt < 32 =>
-            UnifiedExpectation(target, Expectation.number(value), line.trim.stripPrefix("#").trim)
-          case _ =>
-            throw new IllegalArgumentException(
-              s"$file:${i + 1}: not of the form '# expect: x10 = 55', '# expect: led = 0x5555' " +
-                s"or '# expect: seg = 0x12345678': '$line'"
-            )
-        }
+    val values = Seq.newBuilder[UnifiedExpectation]
+    val uart = new StringBuilder
+    for ((line, i) <- lines.zipWithIndex if line.contains("expect:")) {
+      def bad(why: String): Nothing =
+        throw new IllegalArgumentException(
+          s"$file:${i + 1}: $why. Expected the form 'expect: x10 = 55', 'expect: led = 0x5555', " +
+            s"""'expect: seg = 0x12345678' or 'expect: uart = "text\\n"': '$line'"""
+        )
+      line match {
+        case ValueLine(target, value) if !target.startsWith("x") || target.drop(1).toInt < 32 =>
+          values += UnifiedExpectation(target, Expectation.number(value), line.trim.dropWhile("#/ ".contains(_)))
+        case UartLine(text) => uart ++= unescape(text, bad)
+        case _              => bad("not an expectation")
+      }
     }
+    UnifiedExpectations(values.result(), uart.result())
   }
 
+  // The C escapes \n \r \t \\ \" and \xHH (two hex digits) in an 'expect: uart' string.
+  def unescape(text: String, bad: String => Nothing): String = {
+    val out = new StringBuilder
+    var i = 0
+    while (i < text.length) {
+      if (text(i) != '\\') { out += text(i); i += 1 }
+      else if (i + 1 >= text.length) bad("a \\ at the end of the string")
+      else {
+        text(i + 1) match {
+          case 'n'  => out += '\n'
+          case 'r'  => out += '\r'
+          case 't'  => out += '\t'
+          case '\\' => out += '\\'
+          case '"'  => out += '"'
+          case 'x' if i + 4 <= text.length && text.slice(i + 2, i + 4).forall(Character.digit(_, 16) >= 0) =>
+            out += Integer.parseInt(text.slice(i + 2, i + 4), 16).toChar
+            i += 2
+          case c => bad(s"unknown escape \\$c")
+        }
+        i += 2
+      }
+    }
+    out.result()
+  }
+
+  // A string with its control characters written as C escapes, for messages.
+  def escape(text: String): String =
+    text.flatMap {
+      case '\n'                    => "\\n"
+      case '\r'                    => "\\r"
+      case '\t'                    => "\\t"
+      case '\\'                    => "\\\\"
+      case '"'                     => "\\\""
+      case c if c < ' ' || c > '~' => f"\\x${c.toInt}%02x"
+      case c                       => c.toString
+    }
+
   def runUnified(): Unit = {
-    val tests = Program
-      .list("unified")
-      .map(name => (name, unifiedExpectations(new File(Program.swDir, s"$name.S"))))
-      .filter(_._2.nonEmpty)
-    require(tests.nonEmpty, "sw/unified/ has no program with '# expect:' lines")
+    val tests = (Program.list("unified") ++ Program.list("c"))
+      .map(name => (name, unifiedExpectations(Program.source(name))))
+      .filter(!_._2.isEmpty)
+    require(tests.nonEmpty, "sw/unified/ and sw/c/ have no program with 'expect:' lines")
+    require(tests.exists(_._1.startsWith("c/")), "sw/c/ has no program with 'expect:' lines")
     for ((name, expectations) <- tests) runUnifiedProgram(name, expectations)
   }
 
-  // Runs sw/<name>.S in the unified layout on the rv32i core and checks it (see the top).
-  def runUnifiedProgram(name: String, expectations: Seq[UnifiedExpectation]): Unit = {
+  // Runs sw/<name>.S or sw/<name>.c in the unified layout on the rv32i core and checks it (see the top).
+  def runUnifiedProgram(name: String, expectations: UnifiedExpectations): Unit = {
     val kind = CoreKind.PipelineRv32i
     val layout = MemoryLayout.unified()
     val sw = 0x3c
     val btn = 0x0a
-    val maxCycles = 10000
+    // C programs spend most of their cycles in printf and in libgcc's multiply and divide loops.
+    val maxCycles = 200000
+    // The UART at 16 cycles a bit instead of 216, so a program that prints does not mostly wait.
+    val uartDivider = 1
     val program = Program.build(name)
     Config.sim
       .compile {
-        val soc = Soc(program, kind, layout)
+        val soc = Soc(program, kind, layout, uartDivider = uartDivider)
         soc.core.io.simPublic()
         soc.core.regFile.simPublic()
         soc.memoryMap.asInstanceOf[UnifiedMemoryMap].ram.simPublic()
@@ -172,6 +225,7 @@ object SocSim extends App {
         var commits = 0
         var fromRam = 0
         var haltPc: Option[Long] = None
+        val sent = new StringBuilder // bytes the UART took from the program
         sleep(1)
         while (!dut.io.halted.toBoolean) {
           if (cycles >= maxCycles) fail(s"not halted after $maxCycles cycles (PC = ${hex(core.ibus.pc.toLong)})")
@@ -187,6 +241,8 @@ object SocSim extends App {
             rx = if (streams.uartRx.valid.toBoolean) Some(streams.uartRx.payload.toInt) else None,
             txReady = streams.uartTx.ready.toBoolean
           )
+          if (streams.uartTx.valid.toBoolean && streams.uartTx.ready.toBoolean)
+            sent += streams.uartTx.payload.toInt.toChar
           val addr = core.dbus.addr.toLong
           val expectedLoad = model.read(addr, sw, btn, uart, streams.audioFree.toInt)
           if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != expectedLoad)
@@ -219,7 +275,7 @@ object SocSim extends App {
         }
         if (fromRam == 0) fail("no instruction ran from the RAM")
 
-        for (e <- expectations) {
+        for (e <- expectations.values) {
           val actual = e.target match {
             case "led" => dut.io.led.toLong
             case "seg" => dut.io.seg.toLong
@@ -227,6 +283,8 @@ object SocSim extends App {
           }
           if (actual != e.value) fail(s"'${e.text}': actual ${hex(actual)}")
         }
+        if (sent.result() != expectations.uart)
+          fail(s"""the UART was sent "${escape(sent.result())}", expected "${escape(expectations.uart)}"""")
         for (i <- 0 until model.ramWords) {
           val actual = ram.getBigInt(i).toLong
           if (actual != model.ramWord(i))
@@ -245,7 +303,8 @@ object SocSim extends App {
 
         println(
           s"SocSim unified layout, $name passed on the ${kind.name} core: $commits instructions " +
-            s"($fromRam from the RAM) in $cycles cycles, ${expectations.size} expectations"
+            s"($fromRam from the RAM) in $cycles cycles, ${expectations.values.size} expectations, " +
+            s"${sent.length} bytes sent to the UART"
         )
       }
   }

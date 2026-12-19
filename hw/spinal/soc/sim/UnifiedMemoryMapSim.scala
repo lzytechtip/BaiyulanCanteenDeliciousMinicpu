@@ -22,11 +22,19 @@ object UnifiedMemoryMapSim extends App {
   import Peripherals._
 
   // Images that do not fit are rejected when the hardware is built, with a clear message.
-  def rejected(boot: Seq[BigInt], program: Seq[BigInt], romBytes: Int = 1024, ramBytes: Int = 8192): Boolean =
+  def rejected(
+      boot: Seq[BigInt],
+      program: Seq[BigInt],
+      romBytes: Int = defaultRomBytes,
+      ramBytes: Int = defaultRamBytes
+  ): Boolean =
     try { new UnifiedMemoryMapModel(boot, program, romBytes, ramBytes); false }
     catch { case _: IllegalArgumentException => true }
-  assert(rejected(Seq.fill(257)(BigInt(0)), Nil), "a boot image longer than the ROM must be rejected")
-  assert(rejected(Nil, Seq.fill(2049)(BigInt(0))), "a program longer than the RAM must be rejected")
+  assert(
+    rejected(Seq.fill(defaultRomBytes / 4 + 1)(BigInt(0)), Nil),
+    "a boot image longer than the ROM must be rejected"
+  )
+  assert(rejected(Nil, Seq.fill(defaultRamBytes / 4 + 1)(BigInt(0))), "a program longer than the RAM must be rejected")
   assert(rejected(Nil, Seq(BigInt(1) << 32)), "a word wider than 32 bits must be rejected")
   assert(rejected(Nil, Nil, romBytes = 1000), "a ROM size that is not a power of two must be rejected")
   assert(rejected(Nil, Nil, ramBytes = 0x20000), "a RAM larger than 64 KiB must be rejected")

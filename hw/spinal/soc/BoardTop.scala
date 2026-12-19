@@ -167,9 +167,10 @@ object BoardTop {
 //   sbt "soc/runMain soc.BoardTopVerilog single"           another core (single, pipeline, rv32i)
 //   sbt "soc/runMain soc.BoardTopVerilog unified"          the unified layout, with sw/unified/fib_table.S
 //   sbt "soc/runMain soc.BoardTopVerilog unified/data unified rv32i"   all three
+//   sbt "soc/runMain soc.BoardTopVerilog c/hello unified"  a C program, here sw/c/hello.c
 // An argument that names a core picks the core, one that names a layout (harvard, unified) picks
 // the layout; any other argument names the program. A program must be linked for the layout:
-// sw/tests/ and sw/programs/ for harvard, sw/unified/ for unified.
+// sw/tests/ and sw/programs/ for harvard, sw/unified/ and sw/c/ for unified.
 object BoardTopVerilog extends App {
   val (coreArgs, rest) = args.toSeq.partition(a => CoreKind.byName(a).isDefined)
   val (layoutArgs, programArgs) = rest.partition(MemoryLayout.names.contains)
@@ -184,7 +185,7 @@ object BoardTopVerilog extends App {
   val program = Program.build(name)
   Config.spinal.generateVerilog(BoardTop(program, coreKind, layout))
   println(
-    s"BoardTop.v generated with sw/$name.S (${program.size} words), " +
+    s"BoardTop.v generated with ${Program.source(name).getPath} (${program.size} words), " +
       s"core: ${coreKind.name} (${coreKind.description}), layout: ${layout.name} (${layout.description})"
   )
 }
