@@ -16,8 +16,12 @@ import scala.collection.mutable
 //   4. sw/programs/buttons.S: for every combination of held buttons, the LEDs and the display show it.
 //   5. sw/programs/tone.S: the audio pin plays the sawtooth for the step on the switches. The length
 //      of each high pulse on audio_pwm is the level being played, so the pulses show the samples.
+//   6. sw/programs/play.S: a simulated PC answers each request byte on uart_txd with that many
+//      samples of a "song" on uart_rxd; the audio pin must play the whole song in order, so no
+//      sample was lost to a full FIFO. On the rv32i core also with a PC that ignores the first
+//      requests (not listening yet): the board must time out and ask again.
 // All run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
-//   6. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
+//   7. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
 //      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
@@ -122,6 +126,69 @@ object BoardTopSim extends App {
     }
   }
 
+  // Lengths of the high pulses on the audio pin, with repeats of one level folded together: the
+  // levels played, in order (a level of 0 makes no pulse). Watches until `count` levels are seen
+  // or `maxCycles` have passed.
+  def audioLevels(dut: BoardTop, cd: ClockDomain, count: Int, maxCycles: Long): Seq[Int] = {
+    val levels = mutable.ArrayBuffer[Int]()
+    var high = 0
+    var cycles = 0L
+    while (levels.size < count && cycles < maxCycles) {
+      cd.waitSampling()
+      cycles += 1
+      if (dut.io.audio_pwm.toBoolean) high += 1
+      else if (high > 0) {
+        if (levels.lastOption != Some(high)) levels += high
+        high = 0
+      }
+    }
+    levels.toSeq
+  }
+
+  // play.S with a PC that answers every request but the first `ignore` ones.
+  def checkPlay(dut: BoardTop, ignore: Int, what: String): Unit = {
+    val cd = ClockDomain(dut.io.clk)
+    dut.io.sw #= 0
+    dut.io.btn #= 0
+    dut.io.uart.rxd #= true
+    cd.forkStimulus(period = period)
+
+    // A song longer than the FIFO, no two samples alike in a row (each must show as its own pulse
+    // run) and no 0 (it makes no pulse).
+    val song = (0 until 600).map(i => 1 + (i * 37) % 255)
+    val requests = mutable.Queue[Int]()
+    UartSerial.monitor(dut.io.uart.txd, bitTime, requests, s"$what, uart_txd")
+    var sent = 0
+    var seenRequests = 0
+    fork {
+      while (true) {
+        cd.waitSamplingWhere(requests.nonEmpty)
+        val n = requests.dequeue()
+        assert(n == 64, s"$what: the board asked for $n samples, expected chunks of 64")
+        seenRequests += 1
+        if (seenRequests > ignore)
+          for (_ <- 0 until n if sent < song.size) {
+            UartSerial.send(dut.io.uart.rxd, song(sent), bitTime)
+            sent += 1
+          }
+      }
+    }
+
+    val levels = audioLevels(dut, cd, song.size + 1, maxCycles = 4000000L + 2L * song.size * audioDivider)
+    val expected = 0x80 +: song
+    assert(
+      levels == expected,
+      s"$what: ${levels.size - 1} of ${song.size} samples played" +
+        levels.zip(expected).zipWithIndex.find(p => p._1._1 != p._1._2).fold("") { case ((got, exp), i) =>
+          s", first difference at level $i: $got for $exp"
+        }
+    )
+    // The display counts the samples received (it is updated a little after the sample is moved).
+    cd.waitSampling(2000)
+    assert(look(dut, cd).value == song.size, s"$what: the display does not show ${song.size} samples")
+    println(s"$what: ${song.size} samples played in order, $seenRequests requests of 64")
+  }
+
   for (kind <- CoreKind.all) {
     // 1. Fibonacci.
     compile("programs/fib", kind).doSim(seed = 42) { dut =>
@@ -194,31 +261,33 @@ object BoardTopSim extends App {
       dut.io.uart.rxd #= true
       cd.forkStimulus(period = period)
 
-      // The lengths of the high pulses on the pin, with repeats of one level folded together.
-      val levels = mutable.ArrayBuffer[Int]()
-      var high = 0
       val samples = 40
-      while (levels.size < samples + 1) {
-        cd.waitSampling()
-        assert(dut.io.audio_sd.toBoolean, s"${kind.name} core, tone: the amplifier is not enabled")
-        if (dut.io.audio_pwm.toBoolean) high += 1
-        else if (high > 0) {
-          if (levels.lastOption != Some(high)) levels += high
-          high = 0
-        }
-      }
+      val levels = audioLevels(dut, cd, samples + 1, maxCycles = 4L * samples * audioDivider)
+      assert(dut.io.audio_sd.toBoolean, s"${kind.name} core, tone: the amplifier is not enabled")
       val expected = 0x80 +: (1 to samples).map(k => (k * step) % 128 + 64)
       assert(
-        levels.toSeq == expected,
+        levels == expected,
         s"${kind.name} core, tone: the pin played ${levels.mkString(" ")}, expected ${expected.mkString(" ")}"
       )
       assert(dut.io.led.toInt == step, s"${kind.name} core, tone: the LEDs do not show the step")
       println(s"${kind.name} core, tone: $samples samples of the sawtooth played in order")
       println(s"BoardTopSim tone passed on the ${kind.name} core")
     }
+
+    // 6. Music streamed over the serial port.
+    compile("programs/play", kind).doSim(seed = 42) { dut =>
+      checkPlay(dut, ignore = 0, s"${kind.name} core, play")
+      println(s"BoardTopSim play passed on the ${kind.name} core")
+    }
   }
 
-  // 6. Fibonacci from a table, in the unified layout.
+  // 6b. The PC is not listening at first: the 8 requests that fill the FIFO's worth are lost.
+  compile("programs/play", CoreKind.PipelineRv32i).doSim(seed = 42) { dut =>
+    checkPlay(dut, ignore = 8, "rv32i core, play, PC late")
+    println("BoardTopSim play with a late PC passed on the rv32i core")
+  }
+
+  // 7. Fibonacci from a table, in the unified layout.
   val kind = CoreKind.PipelineRv32i
   compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkFib(dut, s"unified layout, ${kind.name} core, fib_table")

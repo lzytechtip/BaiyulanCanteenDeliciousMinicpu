@@ -290,7 +290,9 @@ sw/                           跑在 miniCPU 上的程序
 ├── link-unified.ld           统一布局程序的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
 ├── tests/                    CPU 测试程序，带手算的期望值
 ├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、tone.S（音调）、
-│                             led_halt.S（测停机）
+│                             play.S（放电脑串口送来的歌）、led_halt.S（测停机）
+├── host/                     电脑端脚本：play.py（把歌转成采样，通过串口送给 play.S）
+├── music/                    放歌用的音频文件，自己放进来，不提交
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
@@ -336,7 +338,9 @@ sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
                                               #   跑 echo：从串口发 256 个字节，检查原样发回；
                                               #   跑 buttons：按下 32 种按键组合，看 LED 和数码管；
-                                              #   跑 tone：从音频引脚的脉宽还原出锯齿波的采样（三种核各一遍）；
+                                              #   跑 tone：从音频引脚的脉宽还原出锯齿波的采样；
+                                              #   跑 play：模拟电脑按请求送 600 个采样，检查音频引脚按顺序全部放出
+                                              #   （三种核各一遍；rv32i 核再测一遍电脑晚开、板子超时重新请求）；
                                               #   统一布局跑 fib_table（rv32i 核）
 ```
 
@@ -379,6 +383,7 @@ sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v�
 sbt "soc/runMain soc.BoardTopVerilog programs/echo" # 串口回显，见下面"板上操作（echo 程序）"
 sbt "soc/runMain soc.BoardTopVerilog programs/buttons"  # 按键，见下面"板上操作（buttons 程序）"
 sbt "soc/runMain soc.BoardTopVerilog programs/tone"     # 音调，见下面"板上操作（tone 程序）"
+sbt "soc/runMain soc.BoardTopVerilog programs/play"     # 放歌，见下面"板上操作（play 程序：放歌）"
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
 sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
@@ -451,6 +456,39 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 | 8 个拨码开关 | 音高：62.5 Hz × 开关值。例如 7（`sw[0]`–`sw[2]` 拨上）是 437.5 Hz，8 是 500 Hz；全部拨下是静音 |
 | LED 0–7 | 开关值 |
 | 音频口 | 锯齿波，音量是满幅的一半 |
+
+### 板上操作（play 程序：放歌）
+
+电脑把歌转成每秒 8000 个、8 位、单声道的采样，通过串口一边送，板子一边放。串口每秒能送约 11520 个字节，比板子放的 8000 个多，所以电脑不能想发就发：板子每发一个字节，表示"再送这么多个采样来"（固定 64 个），电脑就只送这么多。板子只在音频 FIFO 放得下时才要，所以送来的采样不会因为 FIFO 满了被丢掉。电脑的脚本还没打开串口时，板子发出的请求会丢掉；板子一段时间（零点几秒）收不到字节，就会重新要，所以先开板子还是先开脚本都行。细节见 [sw/programs/play.S](sw/programs/play.S)。
+
+准备（电脑上，只做一次）：
+
+- 装 ffmpeg，用来把 mp3、aac 等格式转成采样。Windows：`winget install ffmpeg`（装完重新打开终端）；Ubuntu/WSL：`sudo apt install ffmpeg`。
+- 装 pyserial：`pip install pyserial`。
+- 脚本要直接打开板子的串口。板子插在 Windows 上时，在 Windows 里运行脚本最简单；WSL2 默认看不到 USB 串口，要先用 usbipd-win 把它接进 WSL。
+
+步骤：
+
+1. 用 `programs/play` 生成 Verilog 再综合、下载。耳机或有源音箱接板上的音频口，**先把音量调小**。
+2. 把歌放进 `sw/music/`，然后运行（端口号见"板上操作（echo 程序）"）：
+
+   ```sh
+   python sw/host/play.py COM3 sw/music/song.mp3            # Windows
+   python sw/host/play.py /dev/ttyUSB0 sw/music/song.mp3    # Linux
+   ```
+
+   `--volume 0.3` 调音量（默认 0.5，声音失真就调小），`--start 60` 从第 60 秒开始放。
+
+不连板子也能先听听效果：`python sw/host/play.py --preview sw/music/preview.wav sw/music/song.mp3` 把转换结果存成 WAV（放在 `sw/music/` 里就不会被 git 当成新文件），在电脑上播放。板子上听到的就是这个音质。
+
+| 板上资源 | 作用 |
+|---|---|
+| 串口 | 收采样，发请求 |
+| 音频口 | 放歌 |
+| LED 0–7 | 当前的采样值，随音乐闪烁 |
+| 8 位数码管 | 一共收到了多少个采样，十六进制（每秒增加 8000 = `0x1F40`） |
+
+脚本提示"2 秒没有收到板子的请求"时，先看板子上下载的是不是 `play` 程序，再检查串口号。数码管的数字在增加但没有声音，检查音频线和音量。
 
 ## 热身项目：斐波那契计算器
 

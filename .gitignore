@@ -53,3 +53,10 @@ vivado*.jou
 vivado*.str
 sw/build/
 sw/gen/
+
+# Songs for sw/host/play.py: large, and not ours to publish
+sw/music/
+
+
+# Python
+.venv
