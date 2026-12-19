@@ -8,11 +8,11 @@ import scala.util.Random
 // Checks MemoryMap on its own, without a core: the test drives the core's side of both buses
 // directly and compares every cycle with MemoryMapModel. First directed cases for each region of
 // the address map, then random accesses. The test also plays the UART's side of the two byte
-// streams (what is waiting to be read, whether a byte to send is taken) and checks what the
-// registers do with them.
+// streams (what is waiting to be read, whether a byte to send is taken) and the audio output's
+// side (how much room its FIFO has), and checks what the registers do with them.
 object MemoryMapSim extends App {
   import MemoryMap._
-  import Peripherals.{btnAddr, uartDataAddr, uartStatusAddr}
+  import Peripherals.{audioDataAddr, audioFreeAddr, btnAddr, uartDataAddr, uartStatusAddr}
 
   // A random program almost filling the instruction memory, so every IMEM word gets checked
   // and the zero padding after the program too.
@@ -47,6 +47,7 @@ object MemoryMapSim extends App {
     dut.io.uartRx.valid #= false
     dut.io.uartRx.payload #= 0
     dut.io.uartTx.ready #= true
+    dut.io.audioFree #= AudioStreams.depth
     cd.forkStimulus(period = 10)
     cd.waitSampling() // returns once the reset is over
 
@@ -60,7 +61,8 @@ object MemoryMapSim extends App {
         write: Boolean = false,
         data: Long = 0,
         mask: Int = 0,
-        uart: UartView = UartView.idle
+        uart: UartView = UartView.idle,
+        audioFree: Int = AudioStreams.depth
     ): Long = {
       dut.io.ibus.pc #= pc
       dut.io.dbus.addr #= addr
@@ -73,16 +75,18 @@ object MemoryMapSim extends App {
       dut.io.uartRx.valid #= uart.rx.isDefined
       dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // payload is don't-care when not valid
       dut.io.uartTx.ready #= uart.txReady
+      dut.io.audioFree #= audioFree
       sleep(1)
       val inst = dut.io.ibus.inst.toLong
       val expectedInst = model.fetch(pc)
       assert(inst == expectedInst, f"fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
       val rdata = dut.io.dbus.rdata.toLong
-      val expectedData = model.read(addr, sw, btn, uart)
+      val expectedData = model.read(addr, sw, btn, uart, audioFree)
       assert(rdata == expectedData, f"read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x")
       assert(dut.io.led.toLong == model.led, f"led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
       assert(dut.io.seg.toLong == model.seg, f"seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
       UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
+      AudioStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
       cd.waitSampling()
       if (write) model.write(addr, data, mask)
       rdata
@@ -158,9 +162,12 @@ object MemoryMapSim extends App {
     // 6. UART registers (see UartStreams.directed).
     UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart))
 
+    // 6b. Audio registers (see AudioStreams.directed).
+    AudioStreams.directed((addr, write, data, mask, free) => cycle(0, addr, write, data, mask, audioFree = free))
+
     // 7. Unmapped addresses read 0 and ignore stores.
-    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff818L,
-      0xfffff81cL, 0xfffffffcL)
+    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff820L,
+      0xfffff824L, 0xfffffffcL)
     for (a <- unmapped) {
       write(a, 0xffffffffL)
       read(a)
@@ -170,7 +177,7 @@ object MemoryMapSim extends App {
 
     // 8. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses; the
     //    UART streams change at random too.
-    def randomAddr(): Long = simRandom.nextInt(13) match {
+    def randomAddr(): Long = simRandom.nextInt(15) match {
       case 0 | 1 | 2 | 3 | 4 => simRandom.nextInt(dmemWords) * 4L
       case 5                 => ledAddr
       case 6                 => swAddr
@@ -178,7 +185,9 @@ object MemoryMapSim extends App {
       case 8                 => uartDataAddr
       case 9                 => uartStatusAddr
       case 10                => btnAddr
-      case 11                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
+      case 11                => audioDataAddr
+      case 12                => audioFreeAddr
+      case 13                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
       case _                 => simRandom.nextLong() & 0xfffffffcL
     }
     def randomPc(): Long =
@@ -192,7 +201,8 @@ object MemoryMapSim extends App {
         write = simRandom.nextBoolean(),
         data = simRandom.nextLong() & 0xffffffffL,
         mask = simRandom.nextInt(16),
-        uart = UartStreams.randomView()
+        uart = UartStreams.randomView(),
+        audioFree = AudioStreams.randomFree()
       )
     }
 

@@ -11,7 +11,7 @@ import spinal.lib._
 //     0x0000_0000-0x0000_0FFF  IMEM, 1024 words holding the program
 //   data space (dbus)
 //     0x0000_0000-0x0000_0FFF  DMEM, 1024 words, all zero at start
-//     0xFFFF_F800-0xFFFF_F814  LED, switch, display, UART and button registers (see Peripherals)
+//     0xFFFF_F800-0xFFFF_F81C  LED, switch, display, UART, button and audio registers (see Peripherals)
 //   Anything else reads as 0, and stores to it are ignored.
 //
 // Reads are combinational (the data comes back in the same cycle), stores take effect at the next
@@ -52,7 +52,7 @@ case class MemoryMap(program: Seq[BigInt]) extends Component with MemoryPorts {
     mask = io.dbus.wmask
   )
 
-  val peripherals = new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx)
+  val peripherals = new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree)
 
   io.dbus.rdata := peripherals.rdata
   when(hitDmem) { io.dbus.rdata := dmem.readAsync(wordIndex(addr), writeFirst) }

@@ -14,8 +14,10 @@ import scala.collection.mutable
 //   3. sw/programs/echo.S: the PC sends every byte value 0..255 back to back on uart_rxd; each
 //      comes back on uart_txd in order, the LEDs show the last byte and the display the count.
 //   4. sw/programs/buttons.S: for every combination of held buttons, the LEDs and the display show it.
+//   5. sw/programs/tone.S: the audio pin plays the sawtooth for the step on the switches. The length
+//      of each high pulse on audio_pwm is the level being played, so the pulses show the samples.
 // All run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
-//   5. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
+//   6. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
 //      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
@@ -29,6 +31,8 @@ object BoardTopSim extends App {
   val uartDivider = 2
   val period = 10
   val bitTime = UartPort.cyclesPerBit(uartDivider).toLong * period
+  // Two PWM periods per audio sample instead of the board's 12.2.
+  val audioDivider = 2 * AudioPwm.pwmPeriod
 
   // fib(n) mod 2^32
   val fib: IndexedSeq[Long] = {
@@ -41,7 +45,15 @@ object BoardTopSim extends App {
 
   def compile(program: String, kind: CoreKind, layout: MemoryLayout = MemoryLayout.default) =
     Config.sim.compile(
-      BoardTop(Program.build(program), kind, layout, useMmcm = false, scanBits = scanBits, uartDivider = uartDivider)
+      BoardTop(
+        Program.build(program),
+        kind,
+        layout,
+        useMmcm = false,
+        scanBits = scanBits,
+        uartDivider = uartDivider,
+        audioDivider = audioDivider
+      )
     )
 
   // What a person sees on the board: (LEDs, display value, decimal points with bit 0 = rightmost).
@@ -172,9 +184,41 @@ object BoardTopSim extends App {
       println(s"${kind.name} core, buttons: all 32 combinations of S0..S4 shown on the LEDs and the display")
       println(s"BoardTopSim buttons passed on the ${kind.name} core")
     }
+
+    // 5. Tone: with step 7 on the switches the samples are ((7 k) mod 128) + 64 for k = 1, 2, ...
+    compile("programs/tone", kind).doSim(seed = 42) { dut =>
+      val cd = ClockDomain(dut.io.clk)
+      val step = 7
+      dut.io.sw #= step
+      dut.io.btn #= 0
+      dut.io.uart.rxd #= true
+      cd.forkStimulus(period = period)
+
+      // The lengths of the high pulses on the pin, with repeats of one level folded together.
+      val levels = mutable.ArrayBuffer[Int]()
+      var high = 0
+      val samples = 40
+      while (levels.size < samples + 1) {
+        cd.waitSampling()
+        assert(dut.io.audio_sd.toBoolean, s"${kind.name} core, tone: the amplifier is not enabled")
+        if (dut.io.audio_pwm.toBoolean) high += 1
+        else if (high > 0) {
+          if (levels.lastOption != Some(high)) levels += high
+          high = 0
+        }
+      }
+      val expected = 0x80 +: (1 to samples).map(k => (k * step) % 128 + 64)
+      assert(
+        levels.toSeq == expected,
+        s"${kind.name} core, tone: the pin played ${levels.mkString(" ")}, expected ${expected.mkString(" ")}"
+      )
+      assert(dut.io.led.toInt == step, s"${kind.name} core, tone: the LEDs do not show the step")
+      println(s"${kind.name} core, tone: $samples samples of the sawtooth played in order")
+      println(s"BoardTopSim tone passed on the ${kind.name} core")
+    }
   }
 
-  // 5. Fibonacci from a table, in the unified layout.
+  // 6. Fibonacci from a table, in the unified layout.
   val kind = CoreKind.PipelineRv32i
   compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkFib(dut, s"unified layout, ${kind.name} core, fib_table")

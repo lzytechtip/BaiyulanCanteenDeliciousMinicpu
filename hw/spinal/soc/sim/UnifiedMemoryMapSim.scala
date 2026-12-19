@@ -15,6 +15,7 @@ import scala.util.Random
 //   - unmapped addresses read 0
 //   - the UART registers work on the streams to the UART (see UartStreams)
 //   - the button register reads the buttons and ignores stores
+//   - the audio registers work on the stream to the audio output (see AudioStreams)
 // Runs once with the default sizes and once with other sizes, to check the size parameters.
 object UnifiedMemoryMapSim extends App {
   import UnifiedMemoryMap._
@@ -59,6 +60,7 @@ object UnifiedMemoryMapSim extends App {
       dut.io.uartRx.valid #= false
       dut.io.uartRx.payload #= 0
       dut.io.uartTx.ready #= true
+      dut.io.audioFree #= AudioStreams.depth
       cd.forkStimulus(period = 10)
       cd.waitSampling() // returns once the reset is over
 
@@ -72,7 +74,8 @@ object UnifiedMemoryMapSim extends App {
           write: Boolean = false,
           data: Long = 0,
           mask: Int = 0,
-          uart: UartView = UartView.idle
+          uart: UartView = UartView.idle,
+          audioFree: Int = AudioStreams.depth
       ): (Long, Long) = {
         dut.io.ibus.pc #= pc
         dut.io.dbus.addr #= addr
@@ -85,12 +88,13 @@ object UnifiedMemoryMapSim extends App {
         dut.io.uartRx.valid #= uart.rx.isDefined
         dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // don't-care when not valid
         dut.io.uartTx.ready #= uart.txReady
+        dut.io.audioFree #= audioFree
         sleep(1)
         val inst = dut.io.ibus.inst.toLong
         val expectedInst = model.fetch(pc)
         assert(inst == expectedInst, f"$where: fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
         val rdata = dut.io.dbus.rdata.toLong
-        val expectedData = model.read(addr, sw, btn, uart)
+        val expectedData = model.read(addr, sw, btn, uart, audioFree)
         assert(
           rdata == expectedData,
           f"$where: read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x"
@@ -98,6 +102,7 @@ object UnifiedMemoryMapSim extends App {
         assert(dut.io.led.toLong == model.led, f"$where: led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
         assert(dut.io.seg.toLong == model.seg, f"$where: seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
         UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
+        AudioStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         cd.waitSampling()
         if (write) model.write(addr, data, mask)
         (inst, rdata)
@@ -167,7 +172,8 @@ object UnifiedMemoryMapSim extends App {
       for (a <- Peripherals.all) {
         val (fetched, loaded) = cycle(a, a, uart = UartView(rx = Some(0x42)))
         assert(fetched == 0, f"$where: a fetch at the peripheral register 0x$a%08x read 0x$fetched%08x")
-        assert(loaded != 0, f"$where: the peripheral register 0x$a%08x reads 0 on dbus")
+        if (a != audioDataAddr) // write only: it always reads 0
+          assert(loaded != 0, f"$where: the peripheral register 0x$a%08x reads 0 on dbus")
       }
       write(ledAddr, 0xffffffffL, 0x1) // low byte only
       write(ledAddr, 0xffffffffL, 0xc) // bytes 2 and 3 do not exist: no change
@@ -180,6 +186,7 @@ object UnifiedMemoryMapSim extends App {
         read(btnAddr)
       }
       UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart)._2)
+      AudioStreams.directed((addr, write, data, mask, free) => cycle(0, addr, write, data, mask, audioFree = free)._2)
 
       // 5. Unmapped addresses read 0 on both buses and ignore stores.
       val unmapped = Seq(
@@ -190,7 +197,7 @@ object UnifiedMemoryMapSim extends App {
         0x7ffffffcL,
         0x80000000L,
         0xfffff7fcL,
-        0xfffff818L,
+        0xfffff820L,
         0xfffffffcL
       )
       for (a <- unmapped) {
@@ -217,7 +224,8 @@ object UnifiedMemoryMapSim extends App {
           write = simRandom.nextBoolean(),
           data = simRandom.nextLong() & 0xffffffffL,
           mask = simRandom.nextInt(16),
-          uart = UartStreams.randomView()
+          uart = UartStreams.randomView(),
+          audioFree = AudioStreams.randomFree()
         )
       }
 

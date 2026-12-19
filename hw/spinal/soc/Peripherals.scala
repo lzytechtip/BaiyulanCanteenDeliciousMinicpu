@@ -16,20 +16,35 @@ import spinal.lib._
 //                Bit 1 txReady: the UART can take a byte to send. The other bits read 0.
 //   0xFFFF_F814  push buttons: read only, btn[4:0] in the low 5 bits, 1 = pressed. Bit i is button
 //                S<i> of the board (see BoardTop). The level as it is now: no debouncing, no latching.
+//   0xFFFF_F818  audio data: a store puts its low byte (byte lane 0) into the audio FIFO as one
+//                sample (unsigned, 0x80 = silence); see AudioPwm. Reads 0.
+//   0xFFFF_F81C  audio free: read only, how many more samples the audio FIFO can take (0 = full).
 //
 // Each register is the aligned word at its address. Stores honour the byte mask, so byte stores
 // (sb, sh) work too. `rdata` is what a load at dbus.addr reads from these registers: 0 when the
 // address is none of them, so the memory map can let its memories override it.
 //
-// The UART itself (UartPort, in Soc) is outside the memory map; these registers reach it through
-// two byte streams:
+// The UART and the audio output (UartPort and AudioPwm, in Soc) are outside the memory map. The
+// registers reach the UART through two byte streams:
 //   uartTx  out: a store to the data register with byte 0 enabled offers wdata(7:0). It is sent
 //           if txReady; otherwise it is lost. So a program checks txReady first.
 //   uartRx  in:  a load (dbus.read) of the data register takes the waiting byte. Reading it when
 //           rxValid is 0 gives 0 and takes nothing. Only dbus.read takes a byte: the core raises it
 //           exactly once per load instruction (minicpu.DBus), while dbus.addr alone may point here
 //           in cycles that are no load at all.
-class Peripherals(dbus: DBus, sw: Bits, btn: Bits, uartTx: Stream[Bits], uartRx: Stream[Bits]) extends Area {
+// and the audio output through one stream and a count:
+//   audio      out: a store to the audio data register with byte 0 enabled offers wdata(7:0). It is
+//              taken if the FIFO has room; otherwise it is lost. So a program checks audioFree first.
+//   audioFree  in:  read through the audio free register.
+class Peripherals(
+    dbus: DBus,
+    sw: Bits,
+    btn: Bits,
+    uartTx: Stream[Bits],
+    uartRx: Stream[Bits],
+    audio: Stream[Bits],
+    audioFree: UInt
+) extends Area {
   import Peripherals._
 
   val hitLed = isWord(dbus.addr, ledAddr)
@@ -38,6 +53,8 @@ class Peripherals(dbus: DBus, sw: Bits, btn: Bits, uartTx: Stream[Bits], uartRx:
   val hitUartData = isWord(dbus.addr, uartDataAddr)
   val hitUartStatus = isWord(dbus.addr, uartStatusAddr)
   val hitBtn = isWord(dbus.addr, btnAddr)
+  val hitAudioData = isWord(dbus.addr, audioDataAddr)
+  val hitAudioFree = isWord(dbus.addr, audioFreeAddr)
 
   val led = Reg(Bits(16 bits)) init 0
   val seg = Reg(Bits(32 bits)) init 0
@@ -55,6 +72,9 @@ class Peripherals(dbus: DBus, sw: Bits, btn: Bits, uartTx: Stream[Bits], uartRx:
   uartTx.payload := dbus.wdata(7 downto 0)
   uartRx.ready := dbus.read && hitUartData
 
+  audio.valid := dbus.write && hitAudioData && dbus.wmask(0)
+  audio.payload := dbus.wdata(7 downto 0)
+
   val uartStatus = B(0, 30 bits) ## uartTx.ready ## uartRx.valid
 
   val rdata = Bits(32 bits)
@@ -65,6 +85,7 @@ class Peripherals(dbus: DBus, sw: Bits, btn: Bits, uartTx: Stream[Bits], uartRx:
   when(hitUartData && uartRx.valid) { rdata := uartRx.payload.resized }
   when(hitUartStatus) { rdata := uartStatus }
   when(hitBtn) { rdata := btn.resized }
+  when(hitAudioFree) { rdata := audioFree.asBits.resized }
 }
 
 object Peripherals {
@@ -74,12 +95,15 @@ object Peripherals {
   val uartDataAddr = 0xfffff80cL
   val uartStatusAddr = 0xfffff810L
   val btnAddr = 0xfffff814L
+  val audioDataAddr = 0xfffff818L
+  val audioFreeAddr = 0xfffff81cL
 
   // Bits of the UART status register.
   val rxValidBit = 0
   val txReadyBit = 1
 
-  val all: Seq[Long] = Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr, btnAddr)
+  val all: Seq[Long] =
+    Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr, btnAddr, audioDataAddr, audioFreeAddr)
 
   // Whether addr is in the aligned word at `base`.
   def isWord(addr: UInt, base: Long): Bool = addr(31 downto 2) === U(base >> 2, 30 bits)

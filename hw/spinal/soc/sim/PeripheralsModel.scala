@@ -1,10 +1,11 @@
 package soc
 
-// Reference model of Peripherals: the LED, switch, display, UART and button registers, in plain Scala.
-// Words are Longs holding unsigned 32-bit values.
+// Reference model of Peripherals: the LED, switch, display, UART, button and audio registers, in
+// plain Scala. Words are Longs holding unsigned 32-bit values.
 //
-// The UART behind the registers is not modelled here: each cycle the caller says what its two byte
-// streams show (UartView), and the model says what the registers do with them (uartTx, uartRxReady).
+// The UART and the audio output behind the registers are not modelled here: each cycle the caller
+// says what their streams show (UartView, audioFree), and the model says what the registers do with
+// them (uartTx, uartRxReady, audioSample).
 class PeripheralsModel {
   import Peripherals._
 
@@ -15,15 +16,17 @@ class PeripheralsModel {
 
   def hit(addr: Long): Boolean = all.exists(isWord(addr, _))
 
-  // Word read at byte address addr, with the switches at sw, the buttons at btn and the UART streams
-  // as `uart` shows them; 0 if addr is none of the registers.
-  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle): Long =
+  // Word read at byte address addr, with the switches at sw, the buttons at btn, the UART streams
+  // as `uart` shows them and room for audioFree samples in the audio FIFO; 0 if addr is none of the
+  // registers.
+  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle, audioFree: Int = 0): Long =
     if (isWord(addr, ledAddr)) led
     else if (isWord(addr, swAddr)) sw & 0xffL
     else if (isWord(addr, segAddr)) seg
     else if (isWord(addr, uartDataAddr)) uart.rx.getOrElse(0).toLong
     else if (isWord(addr, uartStatusAddr)) uart.status
     else if (isWord(addr, btnAddr)) btn & 0x1fL
+    else if (isWord(addr, audioFreeAddr)) audioFree.toLong
     else 0
 
   // Store at the clock edge, byte i written when bit i of mask is set; ignored elsewhere.
@@ -38,6 +41,11 @@ class PeripheralsModel {
 
   // Whether a cycle takes the waiting received byte (uartRx.ready): a load of the UART data register.
   def uartRxReady(addr: Long, read: Boolean): Boolean = read && isWord(addr, uartDataAddr)
+
+  // The sample a cycle offers to the audio FIFO (audio.valid and audio.payload): a store to the audio
+  // data register with byte 0 enabled. Whether it is taken depends on the room in the FIFO.
+  def audioSample(addr: Long, write: Boolean, data: Long, mask: Int): Option[Int] =
+    if (write && isWord(addr, audioDataAddr) && (mask & 1) == 1) Some((data & 0xff).toInt) else None
 }
 
 // What the UART's byte streams show the registers in one cycle: the received byte waiting to be

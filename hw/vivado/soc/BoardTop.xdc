@@ -11,6 +11,8 @@
 ##   an[i]      seg_cs_pin[i]
 ##   uart_rxd   PC_Uart_rxd
 ##   uart_txd   PC_Uart_txd
+##   audio_pwm  audio_pwm_o
+##   audio_sd   audio_sd_o
 
 ## 100 MHz oscillator. Only this clock is declared: Vivado derives the 25 MHz MMCM output clock
 ## (the one the SoC runs on) from it by itself.
@@ -89,11 +91,15 @@ set_property -dict {PACKAGE_PIN G6 IOSTANDARD LVCMOS33} [get_ports {an[7]}]
 set_property -dict {PACKAGE_PIN N5 IOSTANDARD LVCMOS33} [get_ports uart_rxd]
 set_property -dict {PACKAGE_PIN T4 IOSTANDARD LVCMOS33} [get_ports uart_txd]
 
-## Switches, buttons, LEDs, display and UART are slow IO: no timing requirement on them.
+## Audio jack: PWM through the board's low-pass filter, and the amplifier enable (driven to 1).
+set_property -dict {PACKAGE_PIN T1 IOSTANDARD LVCMOS33} [get_ports audio_pwm]
+set_property -dict {PACKAGE_PIN M6 IOSTANDARD LVCMOS33} [get_ports audio_sd]
+
+## Switches, buttons, LEDs, display, UART and audio are slow IO: no timing requirement on them.
 ## (The switches, the buttons and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
 ## from registers. At 115200 baud one bit lasts 216 clock cycles.)
 set_false_path -from [get_ports {sw[*] btn[*] uart_rxd}]
-set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd}]
+set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd audio_pwm audio_sd}]
 
 ## Configuration bank is 3.3 V
 set_property CFGBVS VCCO [current_design]

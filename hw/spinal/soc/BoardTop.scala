@@ -21,6 +21,9 @@ import spinal.lib.com.uart.Uart
 //             rightmost digit lights once the program has halted
 //   uart_rxd, uart_txd  the USB-UART chip, i.e. the PC's serial port: 115200 baud, 8N1
 //             <-> the UART registers at 0xFFFF_F80C and 0xFFFF_F810
+//   audio_pwm  the audio jack, through the board's low-pass filter: 8-bit samples at 8000 per second
+//             as PWM <- the audio registers at 0xFFFF_F818 and 0xFFFF_F81C (see AudioPwm)
+//   audio_sd   the audio amplifier's enable: always 1, so the amplifier is on
 //
 // Clock: with the single-cycle core one cycle has to fit a whole instruction (fetch, register
 // read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
@@ -50,13 +53,16 @@ import spinal.lib.com.uart.Uart
 //   scanBits  display scan speed (see SevenSegment); small in simulation
 //   uartDivider  serial port baud rate (see Soc, UartPort); the default is 115200 baud, simulation
 //             uses a small value
+//   audioDivider  audio sample rate (see Soc, AudioPwm); the default is 8000 samples per second,
+//             simulation uses a small value
 case class BoardTop(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
     layout: MemoryLayout = MemoryLayout.default,
     useMmcm: Boolean = true,
     scanBits: Int = 16,
-    uartDivider: Int = Soc.uartDivider
+    uartDivider: Int = Soc.uartDivider,
+    audioDivider: Int = Soc.audioDivider
 ) extends Component {
   val io = new Bundle {
     val clk = in Bool ()
@@ -70,6 +76,8 @@ case class BoardTop(
     val an = out Bits (8 bits)
     // The USB-UART chip (to the PC): uart_rxd in from the PC, uart_txd out to the PC.
     val uart = master(Uart())
+    val audio_pwm = out Bool ()
+    val audio_sd = out Bool ()
   }
   noIoPrefix()
 
@@ -119,12 +127,14 @@ case class BoardTop(
     val sw = BufferCC(io.sw, init = B(0, 8 bits))
     val btn = BufferCC(io.btn, init = B(0, 5 bits))
 
-    val soc = Soc(program, coreKind, layout, uartDivider)
+    val soc = Soc(program, coreKind, layout, uartDivider, audioDivider)
     soc.io.sw := sw
     soc.io.btn := btn
     io.led := soc.io.led
     // rxd is asynchronous too, but UartCtrl synchronizes it itself (see UartPort).
     io.uart <> soc.io.uart
+    io.audio_pwm := soc.io.audioPwm
+    io.audio_sd := True
 
     val display = SevenSegment(scanBits)
     display.io.value := soc.io.seg

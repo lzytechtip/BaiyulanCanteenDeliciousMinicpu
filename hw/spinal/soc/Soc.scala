@@ -14,6 +14,8 @@ import spinal.lib.com.uart.Uart
 // `coreKind` picks the CPU core (see CoreKind below), `layout` the memory layout (see MemoryLayout).
 // `uartDivider` sets the baud rate of the serial port (UartPort.clockDivider). Its default gives
 // 115200 baud at BoardTop.socFrequency; simulations pass a small value to run faster.
+// `audioDivider` sets the audio sample rate (AudioPwm.sampleDivider). Its default gives 8000 samples
+// per second at BoardTop.socFrequency; simulations pass a small value (at least 256).
 //
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
@@ -22,7 +24,8 @@ case class Soc(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
     layout: MemoryLayout = MemoryLayout.default,
-    uartDivider: Int = Soc.uartDivider
+    uartDivider: Int = Soc.uartDivider,
+    audioDivider: Int = Soc.audioDivider
 ) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
@@ -31,6 +34,7 @@ case class Soc(
     val seg = out Bits (32 bits)
     val halted = out Bool ()
     val uart = master(Uart())
+    val audioPwm = out Bool ()
   }
 
   val core = coreKind.build()
@@ -49,6 +53,12 @@ case class Soc(
   uart.io.rx >> memoryMap.io.uartRx
   io.uart <> uart.io.uart
 
+  // So does the audio output: samples already in its FIFO still play.
+  val audio = AudioPwm(audioDivider)
+  audio.io.samples << memoryMap.io.audio
+  memoryMap.io.audioFree := audio.io.free
+  io.audioPwm := audio.io.pwm
+
   val halted = Reg(Bool()) init False
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {
     halted := True
@@ -63,6 +73,8 @@ case class Soc(
 object Soc {
   // 115200 baud at the board's SoC clock.
   def uartDivider: Int = UartPort.clockDivider(BoardTop.socFrequency)
+  // 8000 samples per second at the board's SoC clock.
+  def audioDivider: Int = AudioPwm.sampleDivider(BoardTop.socFrequency)
 }
 
 // The CPU cores the SoC can be built around. They all have the same ports (minicpu.CoreIo), so

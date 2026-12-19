@@ -107,6 +107,8 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F80C` | UART 数据：`sw` 发送写入值的低 8 位；`lw` 取走最早收到的一个字节（低 8 位），没有收到字节时读出 0 |
 | 数据（`dbus`） | `0xFFFF_F810` | UART 状态：只读。第 0 位 rxValid：有收到的字节等着读；第 1 位 txReady：可以发送。其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F814` | 按键：只读，低 5 位是 `btn[4:0]`，第 i 位是按键 S*i*，按住时为 1。其余位为 0 |
+| 数据（`dbus`） | `0xFFFF_F818` | 音频数据：`sw` 把写入值的低 8 位作为一个采样放进音频 FIFO；读出 0 |
+| 数据（`dbus`） | `0xFFFF_F81C` | 音频空位：只读，音频 FIFO 还能放多少个采样，0 表示满了 |
 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
 - 取指超出 IMEM 得到 0。
@@ -118,7 +120,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_1FFF` | RAM，8 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
-| `0xFFFF_F800`–`0xFFFF_F814` | LED、开关、数码管、UART 数据、UART 状态、按键，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键只读） |
+| `0xFFFF_F800`–`0xFFFF_F81C` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
@@ -126,7 +128,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两种布局共同的规则：
 
-- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键。`0xFFFF_F818`–`0xFFFF_FFFF` 留给以后的外设。
+- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位。`0xFFFF_F820`–`0xFFFF_FFFF` 留给以后的外设。
 - 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
 - 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
@@ -141,6 +143,10 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   ```
 
   读到的是此刻的电平（经过两级触发器同步），硬件不消抖、不锁存：按住多久就读到多久的 1，松开就变回 0。机械按键按下和松开的一瞬间会抖动几毫秒，程序要数按了几次时，得自己消抖（例如连续几次读到同一个值才算数）。
+- **音频**（[AudioPwm.scala](hw/spinal/soc/AudioPwm.scala)）：板上没有声卡芯片，FPGA 用 PWM 在 `audio_pwm` 引脚上输出，板上的低通滤波电路把它变成耳机口的声音。`audio_sd` 是功放的开关，一直输出 1。
+  - 采样是 8 位无符号数，`0x80` 是中点（静音），每秒 8000 个。硬件从 512 个采样深的 FIFO（约 64 ms）里按这个节奏取，程序不用自己计时，只要先查音频空位不为 0，再往音频数据 `sw` 一个采样。FIFO 满时写入的采样直接丢掉。
+  - PWM 一个周期 256 拍（25 MHz 下约 98 kHz），高电平的拍数就是采样值。新采样只在一个 PWM 周期结束时换上。
+  - FIFO 空了，声音就停在最后一个采样上，不会爆音；这段时间也不会补回来。上电时是 `0x80`。
 
 #### 程序和链接脚本
 
@@ -236,9 +242,10 @@ hw/
 │   │   ├── MemoryLayout.scala       选存储器布局（MemoryLayout），两种布局共用的端口
 │   │   ├── MemoryMap.scala          哈佛布局：IMEM、DMEM、地址译码
 │   │   ├── UnifiedMemoryMap.scala   统一布局：Boot ROM、双端口 RAM、地址译码
-│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键寄存器，两种布局共用
+│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键/音频寄存器，两种布局共用
 │   │   ├── UartPort.scala           串口：SpinalHDL 的 UartCtrl 加收发 FIFO
-│   │   ├── Soc.scala                Core + 存储器 + 串口 + 停机，CoreKind 选核
+│   │   ├── AudioPwm.scala           音频：采样 FIFO、8 kHz 采样节拍、PWM 输出
+│   │   ├── Soc.scala                Core + 存储器 + 串口 + 音频 + 停机，CoreKind 选核
 │   │   ├── SevenSegment.scala       数码管扫描
 │   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关按键同步、引脚
 │   │   └── sim/
@@ -250,9 +257,12 @@ hw/
 │   │       ├── UartStreams.scala        两个 MemoryMapSim 共用的 UART 寄存器检查
 │   │       ├── UartPortSim.scala        串口仿真：从引脚收发，看有没有丢字节、乱序
 │   │       ├── UartSerial.scala         仿真里的电脑一端：按位收发串口帧
+│   │       ├── AudioPwmSim.scala        音频仿真：逐拍比对模型，从引脚量脉宽还原出采样
+│   │       ├── AudioPwmModel.scala      AudioPwm 的逐拍参考模型
+│   │       ├── AudioStreams.scala       两个 MemoryMapSim 共用的音频寄存器检查
 │   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
-│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显和按键的结果
+│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显、按键和音频的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
 │   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
@@ -279,7 +289,8 @@ sw/                           跑在 miniCPU 上的程序
 ├── link-boot.ld              统一布局 Boot ROM 的链接脚本：从地址 0 开始
 ├── link-unified.ld           统一布局程序的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
 ├── tests/                    CPU 测试程序，带手算的期望值
-├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、led_halt.S（测停机）
+├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、tone.S（音调）、
+│                             led_halt.S（测停机）
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
@@ -319,11 +330,13 @@ sbt "soc/runMain soc.MemoryMapSim"            # 哈佛布局的存储器和外�
 sbt "soc/runMain soc.UnifiedMemoryMapSim"     # 统一布局的 Boot ROM、RAM 和外设寄存器，两组大小各测一遍
 sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
 sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满、两个方向同时随机收发
+sbt "soc/runMain soc.AudioPwmSim"             # 音频：逐拍比对模型，从引脚的脉宽检查放出的采样和顺序
 sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
                                               #   统一布局跑 sw/unified/ 里带 # expect: 的程序（rv32i 核）
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
                                               #   跑 echo：从串口发 256 个字节，检查原样发回；
-                                              #   跑 buttons：按下 32 种按键组合，看 LED 和数码管（三种核各一遍）；
+                                              #   跑 buttons：按下 32 种按键组合，看 LED 和数码管；
+                                              #   跑 tone：从音频引脚的脉宽还原出锯齿波的采样（三种核各一遍）；
                                               #   统一布局跑 fib_table（rv32i 核）
 ```
 
@@ -365,6 +378,7 @@ tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00
 sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S，默认核 rv32i
 sbt "soc/runMain soc.BoardTopVerilog programs/echo" # 串口回显，见下面"板上操作（echo 程序）"
 sbt "soc/runMain soc.BoardTopVerilog programs/buttons"  # 按键，见下面"板上操作（buttons 程序）"
+sbt "soc/runMain soc.BoardTopVerilog programs/tone"     # 音调，见下面"板上操作（tone 程序）"
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
 sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
@@ -427,6 +441,16 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 | 5 个按键 S0–S4 | 按住哪个，对应的灯就亮，可以同时按几个 |
 | LED 0–4 | LED *i* 显示按键 S*i*：右 S0 → LED 0，下 S1 → LED 1，中 S2 → LED 2，左 S3 → LED 3，上 S4 → LED 4 |
 | 8 位数码管 | 按键寄存器的值，十六进制（例如同时按住上和右是 `00000011`） |
+
+### 板上操作（tone 程序）
+
+用 `programs/tone` 生成 Verilog 再综合、下载。耳机或有源音箱接板上的音频口。**先把音量调小，耳机先不要戴上**，确认有声音、音量合适再戴。
+
+| 板上资源 | 作用 |
+|---|---|
+| 8 个拨码开关 | 音高：62.5 Hz × 开关值。例如 7（`sw[0]`–`sw[2]` 拨上）是 437.5 Hz，8 是 500 Hz；全部拨下是静音 |
+| LED 0–7 | 开关值 |
+| 音频口 | 锯齿波，音量是满幅的一半 |
 
 ## 热身项目：斐波那契计算器
 

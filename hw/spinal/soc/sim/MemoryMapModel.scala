@@ -18,10 +18,10 @@ class MemoryMapModel(program: Seq[BigInt]) {
   // Instruction at byte address pc (instruction space).
   def fetch(pc: Long): Long = if (inLowMemory(pc)) imem(wordIndex(pc)) else 0
 
-  // Word read from the data space at byte address addr, with the switches at sw, the buttons at btn
-  // and the UART streams as `uart` shows them.
-  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle): Long =
-    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw, btn, uart)
+  // Word read from the data space at byte address addr, with the inputs of the peripheral registers
+  // as PeripheralsModel.read describes them.
+  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle, audioFree: Int = 0): Long =
+    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw, btn, uart, audioFree)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   def write(addr: Long, data: Long, mask: Int): Unit =
