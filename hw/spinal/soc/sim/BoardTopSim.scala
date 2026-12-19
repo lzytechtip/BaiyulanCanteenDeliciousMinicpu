@@ -4,13 +4,17 @@ import minicpu.Program
 import spinal.core._
 import spinal.core.sim._
 
+import scala.collection.mutable
+
 // Runs programs on the whole board top level and watches only the pins, like a person at the
 // board: set the switches, then read the LEDs and decode the seven-segment scan.
 //   1. sw/programs/fib.S: for several switch settings n, the LEDs show n and the display fib(n).
 //   2. sw/programs/led_halt.S: after the halt the display keeps FFFFAAAA with the rightmost
 //      decimal point lit (the halt indicator), and the LEDs keep 0x5555.
-// Both run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
-//   3. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
+//   3. sw/programs/echo.S: the PC sends every byte value 0..255 back to back on uart_rxd; each
+//      comes back on uart_txd in order, the LEDs show the last byte and the display the count.
+// All run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
+//   4. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
 //      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
@@ -19,6 +23,11 @@ object BoardTopSim extends App {
   val scanBits = 6
   val scanCycles = (1 << scanBits) + 4 // one full display scan, plus the output registers
   val maxCycles = 100000 // per check; fib(255) needs about 1300
+  // A fast serial line: 24 cycles per bit instead of the board's 216. The echo program has to keep
+  // up with it, which is harder than at the real speed.
+  val uartDivider = 2
+  val period = 10
+  val bitTime = UartPort.cyclesPerBit(uartDivider).toLong * period
 
   // fib(n) mod 2^32
   val fib: IndexedSeq[Long] = {
@@ -30,7 +39,9 @@ object BoardTopSim extends App {
   assert(fib(47) == 0xb11924e1L)
 
   def compile(program: String, kind: CoreKind, layout: MemoryLayout = MemoryLayout.default) =
-    Config.sim.compile(BoardTop(Program.build(program), kind, layout, useMmcm = false, scanBits = scanBits))
+    Config.sim.compile(
+      BoardTop(Program.build(program), kind, layout, useMmcm = false, scanBits = scanBits, uartDivider = uartDivider)
+    )
 
   // What a person sees on the board: (LEDs, display value, decimal points with bit 0 = rightmost).
   case class Seen(leds: Long, value: Long, dots: Int) {
@@ -87,7 +98,8 @@ object BoardTopSim extends App {
   def checkFib(dut: BoardTop, what: String): Unit = {
     val cd = ClockDomain(dut.io.clk)
     dut.io.sw #= 0
-    cd.forkStimulus(period = 10)
+    dut.io.uart.rxd #= true
+    cd.forkStimulus(period = period)
     for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
       dut.io.sw #= n
       // The fib programs never halt, so the halt dot stays off.
@@ -107,11 +119,38 @@ object BoardTopSim extends App {
     compile("programs/led_halt", kind).doSim(seed = 42) { dut =>
       val cd = ClockDomain(dut.io.clk)
       dut.io.sw #= 0xff
-      cd.forkStimulus(period = 10)
+      dut.io.uart.rxd #= true
+      cd.forkStimulus(period = period)
       val expected = Seen(leds = 0x5555, value = 0xffffaaaaL, dots = 0x01)
       val cycles = waitFor(dut, cd, expected, s"${kind.name} core, led_halt")
       println(s"${kind.name} core, led_halt: halted, display FFFFAAAA with the halt dot, within $cycles cycles")
       println(s"BoardTopSim led_halt passed on the ${kind.name} core")
+    }
+
+    // 3. Serial echo.
+    compile("programs/echo", kind).doSim(seed = 42) { dut =>
+      val cd = ClockDomain(dut.io.clk)
+      dut.io.sw #= 0
+      dut.io.uart.rxd #= true // the line idles high
+      cd.forkStimulus(period = period)
+      val echoed = mutable.Queue[Int]()
+      UartSerial.monitor(dut.io.uart.txd, bitTime, echoed, s"${kind.name} core, echo, uart_txd")
+      cd.waitSampling(10)
+
+      val bytes = 0 until 256
+      for (b <- bytes) UartSerial.send(dut.io.uart.rxd, b, bitTime)
+      val cycles = waitFor(dut, cd, Seen(leds = 0xff, value = bytes.size, dots = 0), s"${kind.name} core, echo")
+      cd.waitSampling(UartPort.cyclesPerBit(uartDivider) * 12) // the last byte is still going out
+      assert(
+        echoed.toSeq == bytes,
+        s"${kind.name} core, echo: sent 0..255, ${echoed.size} came back" +
+          echoed
+            .zip(bytes)
+            .find(p => p._1 != p._2)
+            .fold("")(p => f", first difference: 0x${p._1}%02x for 0x${p._2}%02x")
+      )
+      println(s"${kind.name} core, echo: 256 bytes echoed back in order; LEDs FF, display 00000100")
+      println(s"BoardTopSim echo passed on the ${kind.name} core")
     }
   }
 

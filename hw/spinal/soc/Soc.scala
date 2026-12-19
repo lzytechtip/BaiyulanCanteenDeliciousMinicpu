@@ -2,6 +2,8 @@ package soc
 
 import minicpu.{Core, CoreBus, CorePorts, PipelineCore}
 import spinal.core._
+import spinal.lib._
+import spinal.lib.com.uart.Uart
 
 // The system on chip: the CPU core and everything it talks to (MemoryMap), with no board details.
 // BoardTop adds the clock, the pins, the switch synchronizer and the display scan.
@@ -10,6 +12,8 @@ import spinal.core._
 // on the layout: into the instruction memory at address 0 (harvard), or into the RAM at 0x0001_0000
 // (unified, see UnifiedMemoryMap).
 // `coreKind` picks the CPU core (see CoreKind below), `layout` the memory layout (see MemoryLayout).
+// `uartDivider` sets the baud rate of the serial port (UartPort.clockDivider). Its default gives
+// 115200 baud at BoardTop.socFrequency; simulations pass a small value to run faster.
 //
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
@@ -17,13 +21,15 @@ import spinal.core._
 case class Soc(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
-    layout: MemoryLayout = MemoryLayout.default
+    layout: MemoryLayout = MemoryLayout.default,
+    uartDivider: Int = Soc.uartDivider
 ) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
     val led = out Bits (16 bits)
     val seg = out Bits (32 bits)
     val halted = out Bool ()
+    val uart = master(Uart())
   }
 
   val core = coreKind.build()
@@ -35,6 +41,12 @@ case class Soc(
   io.led := memoryMap.io.led
   io.seg := memoryMap.io.seg
 
+  // The serial port keeps running after the halt, so bytes already handed to it still go out.
+  val uart = UartPort(uartDivider)
+  uart.io.tx << memoryMap.io.uartTx
+  uart.io.rx >> memoryMap.io.uartRx
+  io.uart <> uart.io.uart
+
   val halted = Reg(Bool()) init False
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {
     halted := True
@@ -44,6 +56,11 @@ case class Soc(
   // No stall is needed during the reset: the core does nothing while its reset is active
   // (CoreBus.scala), so nothing is written before the board's clock is stable (see BoardTop).
   core.io.stall := halted
+}
+
+object Soc {
+  // 115200 baud at the board's SoC clock.
+  def uartDivider: Int = UartPort.clockDivider(BoardTop.socFrequency)
 }
 
 // The CPU cores the SoC can be built around. They all have the same ports (minicpu.CoreIo), so

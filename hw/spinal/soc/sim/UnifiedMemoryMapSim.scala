@@ -13,6 +13,7 @@ import scala.util.Random
 //   - ibus cannot reach the peripheral registers
 //   - an address reads the same on ibus and on dbus, also right after a store
 //   - unmapped addresses read 0
+//   - the UART registers work on the streams to the UART (see UartStreams)
 // Runs once with the default sizes and once with other sizes, to check the size parameters.
 object UnifiedMemoryMapSim extends App {
   import UnifiedMemoryMap._
@@ -52,13 +53,24 @@ object UnifiedMemoryMapSim extends App {
       dut.io.dbus.wdata #= 0
       dut.io.dbus.wmask #= 0
       dut.io.sw #= 0
+      dut.io.uartRx.valid #= false
+      dut.io.uartRx.payload #= 0
+      dut.io.uartTx.ready #= true
       cd.forkStimulus(period = 10)
       cd.waitSampling() // returns once the reset is over
 
-      // One clock cycle on the bus: a fetch at pc and a load (or store) at addr. Checks the fetched
-      // instruction, the read data and the LED/display outputs against the model; then the clock
-      // edge does the store, in the DUT and in the model. Returns (fetched word, read data).
-      def cycle(pc: Long, addr: Long, write: Boolean = false, data: Long = 0, mask: Int = 0): (Long, Long) = {
+      // One clock cycle on the bus: a fetch at pc and a load (or store) at addr, with the UART
+      // streams showing `uart`. Checks the fetched instruction, the read data, the LED/display
+      // outputs and the UART streams against the model; then the clock edge does the store, in the
+      // DUT and in the model. Returns (fetched word, read data).
+      def cycle(
+          pc: Long,
+          addr: Long,
+          write: Boolean = false,
+          data: Long = 0,
+          mask: Int = 0,
+          uart: UartView = UartView.idle
+      ): (Long, Long) = {
         dut.io.ibus.pc #= pc
         dut.io.dbus.addr #= addr
         dut.io.dbus.read #= !write
@@ -66,15 +78,22 @@ object UnifiedMemoryMapSim extends App {
         dut.io.dbus.wdata #= data
         dut.io.dbus.wmask #= mask
         dut.io.sw #= sw
+        dut.io.uartRx.valid #= uart.rx.isDefined
+        dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // don't-care when not valid
+        dut.io.uartTx.ready #= uart.txReady
         sleep(1)
         val inst = dut.io.ibus.inst.toLong
         val expectedInst = model.fetch(pc)
         assert(inst == expectedInst, f"$where: fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
         val rdata = dut.io.dbus.rdata.toLong
-        val expectedData = model.read(addr, sw)
-        assert(rdata == expectedData, f"$where: read at 0x$addr%08x: got 0x$rdata%08x, expected 0x$expectedData%08x")
+        val expectedData = model.read(addr, sw, uart)
+        assert(
+          rdata == expectedData,
+          f"$where: read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x"
+        )
         assert(dut.io.led.toLong == model.led, f"$where: led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
         assert(dut.io.seg.toLong == model.seg, f"$where: seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
+        UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         cd.waitSampling()
         if (write) model.write(addr, data, mask)
         (inst, rdata)
@@ -140,8 +159,8 @@ object UnifiedMemoryMapSim extends App {
       sw = 0xa5
       write(ledAddr, 0x0000beefL)
       write(segAddr, 0xb11924e1L)
-      for (a <- Seq(ledAddr, swAddr, segAddr)) {
-        val (fetched, loaded) = cycle(a, a)
+      for (a <- Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr)) {
+        val (fetched, loaded) = cycle(a, a, uart = UartView(rx = Some(0x42)))
         assert(fetched == 0, f"$where: a fetch at the peripheral register 0x$a%08x read 0x$fetched%08x")
         assert(loaded != 0, f"$where: the peripheral register 0x$a%08x reads 0 on dbus")
       }
@@ -150,6 +169,7 @@ object UnifiedMemoryMapSim extends App {
       write(swAddr, 0xffffffffL) // read only
       write(segAddr, 0x00ff00ffL, 0x5)
       for (a <- Seq(ledAddr, swAddr, segAddr)) read(a)
+      UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart)._2)
 
       // 5. Unmapped addresses read 0 on both buses and ignore stores.
       val unmapped = Seq(
@@ -160,7 +180,7 @@ object UnifiedMemoryMapSim extends App {
         0x7ffffffcL,
         0x80000000L,
         0xfffff7fcL,
-        0xfffff80cL,
+        0xfffff814L,
         0xfffffffcL
       )
       for (a <- unmapped) {
@@ -172,7 +192,7 @@ object UnifiedMemoryMapSim extends App {
       def randomAddr(): Long = simRandom.nextInt(12) match {
         case 0 | 1                 => simRandom.nextInt(romWords) * 4L
         case 2 | 3 | 4 | 5 | 6 | 7 => ramBase + simRandom.nextInt(ramWords) * 4L
-        case 8                     => Seq(ledAddr, swAddr, segAddr)(simRandom.nextInt(3))
+        case 8                     => Peripherals.all(simRandom.nextInt(Peripherals.all.size))
         case 9                     => 0xfffff800L + 4 * simRandom.nextInt(512) // peripheral page
         case 10                    => ramEnd + simRandom.nextInt(64) * 4L // just past the RAM
         case _                     => simRandom.nextLong() & 0xfffffffcL
@@ -185,7 +205,8 @@ object UnifiedMemoryMapSim extends App {
           addr = addr,
           write = simRandom.nextBoolean(),
           data = simRandom.nextLong() & 0xffffffffL,
-          mask = simRandom.nextInt(16)
+          mask = simRandom.nextInt(16),
+          uart = UartStreams.randomView()
         )
       }
 

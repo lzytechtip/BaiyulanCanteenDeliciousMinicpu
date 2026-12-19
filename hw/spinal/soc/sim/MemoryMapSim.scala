@@ -7,9 +7,12 @@ import scala.util.Random
 
 // Checks MemoryMap on its own, without a core: the test drives the core's side of both buses
 // directly and compares every cycle with MemoryMapModel. First directed cases for each region of
-// the address map, then random accesses.
+// the address map, then random accesses. The test also plays the UART's side of the two byte
+// streams (what is waiting to be read, whether a byte to send is taken) and checks what the
+// registers do with them.
 object MemoryMapSim extends App {
   import MemoryMap._
+  import Peripherals.{uartDataAddr, uartStatusAddr}
 
   // A random program almost filling the instruction memory, so every IMEM word gets checked
   // and the zero padding after the program too.
@@ -39,13 +42,24 @@ object MemoryMapSim extends App {
     dut.io.dbus.wdata #= 0
     dut.io.dbus.wmask #= 0
     dut.io.sw #= 0
+    dut.io.uartRx.valid #= false
+    dut.io.uartRx.payload #= 0
+    dut.io.uartTx.ready #= true
     cd.forkStimulus(period = 10)
     cd.waitSampling() // returns once the reset is over
 
-    // One clock cycle on the bus: an instruction fetch at pc and a load (or store) at addr.
-    // Checks the fetched instruction, the read data and the LED/display outputs against the
-    // model; then the clock edge does the store, in the DUT and in the model.
-    def cycle(pc: Long, addr: Long, write: Boolean = false, data: Long = 0, mask: Int = 0): Long = {
+    // One clock cycle on the bus: an instruction fetch at pc and a load (or store) at addr, with
+    // the UART streams showing `uart`. Checks the fetched instruction, the read data, the
+    // LED/display outputs and the UART streams against the model; then the clock edge does the
+    // store, in the DUT and in the model.
+    def cycle(
+        pc: Long,
+        addr: Long,
+        write: Boolean = false,
+        data: Long = 0,
+        mask: Int = 0,
+        uart: UartView = UartView.idle
+    ): Long = {
       dut.io.ibus.pc #= pc
       dut.io.dbus.addr #= addr
       dut.io.dbus.read #= !write
@@ -53,15 +67,19 @@ object MemoryMapSim extends App {
       dut.io.dbus.wdata #= data
       dut.io.dbus.wmask #= mask
       dut.io.sw #= sw
+      dut.io.uartRx.valid #= uart.rx.isDefined
+      dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // payload is don't-care when not valid
+      dut.io.uartTx.ready #= uart.txReady
       sleep(1)
       val inst = dut.io.ibus.inst.toLong
       val expectedInst = model.fetch(pc)
       assert(inst == expectedInst, f"fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
       val rdata = dut.io.dbus.rdata.toLong
-      val expectedData = model.read(addr, sw)
-      assert(rdata == expectedData, f"read at 0x$addr%08x: got 0x$rdata%08x, expected 0x$expectedData%08x")
+      val expectedData = model.read(addr, sw, uart)
+      assert(rdata == expectedData, f"read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x")
       assert(dut.io.led.toLong == model.led, f"led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
       assert(dut.io.seg.toLong == model.seg, f"seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
+      UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
       cd.waitSampling()
       if (write) model.write(addr, data, mask)
       rdata
@@ -124,9 +142,12 @@ object MemoryMapSim extends App {
     write(segAddr, 0x12000000L, 0x8)
     read(segAddr)
 
-    // 6. Unmapped addresses read 0 and ignore stores.
-    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff80cL,
-      0xfffff810L, 0xfffffffcL)
+    // 6. UART registers (see UartStreams.directed).
+    UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart))
+
+    // 7. Unmapped addresses read 0 and ignore stores.
+    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff814L,
+      0xfffff818L, 0xfffffffcL)
     for (a <- unmapped) {
       write(a, 0xffffffffL)
       read(a)
@@ -134,13 +155,16 @@ object MemoryMapSim extends App {
     read(ledAddr)
     read(segAddr)
 
-    // 7. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses.
-    def randomAddr(): Long = simRandom.nextInt(10) match {
+    // 8. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses; the
+    //    UART streams change at random too.
+    def randomAddr(): Long = simRandom.nextInt(12) match {
       case 0 | 1 | 2 | 3 | 4 => simRandom.nextInt(dmemWords) * 4L
       case 5                 => ledAddr
       case 6                 => swAddr
       case 7                 => segAddr
-      case 8                 => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
+      case 8                 => uartDataAddr
+      case 9                 => uartStatusAddr
+      case 10                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
       case _                 => simRandom.nextLong() & 0xfffffffcL
     }
     def randomPc(): Long =
@@ -152,11 +176,12 @@ object MemoryMapSim extends App {
         addr = randomAddr(),
         write = simRandom.nextBoolean(),
         data = simRandom.nextLong() & 0xffffffffL,
-        mask = simRandom.nextInt(16)
+        mask = simRandom.nextInt(16),
+        uart = UartStreams.randomView()
       )
     }
 
-    // 8. Every DMEM word still matches: no store went where it should not.
+    // 9. Every DMEM word still matches: no store went where it should not.
     scanMemories()
 
     println("MemoryMapSim passed")

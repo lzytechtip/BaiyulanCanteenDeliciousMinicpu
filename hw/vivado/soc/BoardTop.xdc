@@ -8,6 +8,8 @@
 ##   seg0[i]    seg_data_0_pin[i]
 ##   seg1[i]    seg_data_1_pin[i]
 ##   an[i]      seg_cs_pin[i]
+##   uart_rxd   PC_Uart_rxd
+##   uart_txd   PC_Uart_txd
 
 ## 100 MHz oscillator. Only this clock is declared: Vivado derives the 25 MHz MMCM output clock
 ## (the one the SoC runs on) from it by itself.
@@ -72,10 +74,17 @@ set_property -dict {PACKAGE_PIN F1 IOSTANDARD LVCMOS33} [get_ports {an[5]}]
 set_property -dict {PACKAGE_PIN E1 IOSTANDARD LVCMOS33} [get_ports {an[6]}]
 set_property -dict {PACKAGE_PIN G6 IOSTANDARD LVCMOS33} [get_ports {an[7]}]
 
-## Switches, LEDs and display are slow, human-speed IO: no timing requirement on them.
-## (The switches go through a two flip-flop synchronizer; the outputs come straight from registers.)
-set_false_path -from [get_ports {sw[*]}]
-set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*]}]
+## USB-UART to the PC. Official EGo1.xdc names, seen from the FPGA:
+## PC_Uart_rxd (N5) = data from the PC into the FPGA, PC_Uart_txd (T4) = data from the FPGA to the PC.
+## Checked on the board with sw/programs/echo.S.
+set_property -dict {PACKAGE_PIN N5 IOSTANDARD LVCMOS33} [get_ports uart_rxd]
+set_property -dict {PACKAGE_PIN T4 IOSTANDARD LVCMOS33} [get_ports uart_txd]
+
+## Switches, LEDs, display and UART are slow IO: no timing requirement on them.
+## (The switches and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
+## from registers. At 115200 baud one bit lasts 216 clock cycles.)
+set_false_path -from [get_ports {sw[*] uart_rxd}]
+set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd}]
 
 ## Configuration bank is 3.3 V
 set_property CFGBVS VCCO [current_design]

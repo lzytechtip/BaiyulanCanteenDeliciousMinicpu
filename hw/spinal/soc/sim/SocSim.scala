@@ -38,6 +38,7 @@ object SocSim extends App {
         val cd = dut.clockDomain
         val core = dut.core.io
         dut.io.sw #= 0
+        dut.io.uart.rxd #= true // serial line idle
         cd.forkStimulus(period = 10)
         cd.waitSampling()
 
@@ -144,6 +145,8 @@ object SocSim extends App {
         soc.core.io.simPublic()
         soc.core.regFile.simPublic()
         soc.memoryMap.asInstanceOf[UnifiedMemoryMap].ram.simPublic()
+        soc.memoryMap.io.uartTx.simPublic()
+        soc.memoryMap.io.uartRx.simPublic()
         soc
       }
       .doSim(seed = 42) { dut =>
@@ -155,6 +158,7 @@ object SocSim extends App {
         def hex(v: Long) = f"0x$v%08x"
 
         dut.io.sw #= sw
+        dut.io.uart.rxd #= true // serial line idle
         cd.forkStimulus(period = 10)
         cd.waitSampling()
 
@@ -172,9 +176,17 @@ object SocSim extends App {
           if (core.ibus.inst.toLong != model.fetch(pc))
             fail(s"fetch at ${hex(pc)}: got ${hex(core.ibus.inst.toLong)}, expected ${hex(model.fetch(pc))}")
 
+          // The UART registers read what the UART's byte streams show this cycle.
+          val streams = dut.memoryMap.io
+          val uart = UartView(
+            rx = if (streams.uartRx.valid.toBoolean) Some(streams.uartRx.payload.toInt) else None,
+            txReady = streams.uartTx.ready.toBoolean
+          )
           val addr = core.dbus.addr.toLong
-          if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != model.read(addr, sw))
-            fail(s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(model.read(addr, sw))}")
+          if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != model.read(addr, sw, uart))
+            fail(
+              s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(model.read(addr, sw, uart))}"
+            )
 
           if (core.commit.valid.toBoolean) {
             val cpc = core.commit.pc.toLong

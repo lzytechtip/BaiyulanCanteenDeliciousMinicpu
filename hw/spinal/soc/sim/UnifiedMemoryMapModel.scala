@@ -15,7 +15,7 @@ class UnifiedMemoryMapModel(
   val ramWords = ramBytes / 4
   private val rom: IndexedSeq[Long] = MemoryImage(boot, romWords, "boot ROM").map(_.toLong).toIndexedSeq
   private val ram: Array[Long] = MemoryImage(program, ramWords, "RAM").map(_.toLong).toArray
-  private val peripherals = new PeripheralsModel
+  val peripherals = new PeripheralsModel
 
   def led: Long = peripherals.led
   def seg: Long = peripherals.seg
@@ -34,9 +34,10 @@ class UnifiedMemoryMapModel(
     else if (inRam(pc)) ram(ramIndex(pc))
     else 0
 
-  // A load at addr, with the switches at sw: the memories, and the peripheral registers too.
-  def read(addr: Long, sw: Int): Long =
-    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw)
+  // A load at addr, with the switches at sw and the UART streams as `uart` shows them: the
+  // memories, and the peripheral registers too.
+  def read(addr: Long, sw: Int, uart: UartView = UartView.idle): Long =
+    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw, uart)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   // The boot ROM and unmapped addresses ignore it.

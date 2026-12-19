@@ -12,8 +12,8 @@ import spinal.lib._
 //   0x0001_0000-0x0001_1FFF  RAM, 8 KiB: fetch, load and byte-masked store. Starts with the
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
-//   0xFFFF_F800-0xFFFF_F808  LED, switch and display registers (see Peripherals): dbus only,
-//                            a fetch there reads 0
+//   0xFFFF_F800-0xFFFF_F810  LED, switch, display and UART registers (see Peripherals): dbus
+//                            only, a fetch there reads 0
 //   Anything else reads as 0 on both buses, and stores to it are ignored.
 //
 // Reads are combinational on both buses and stores take effect at the next rising clock edge,
@@ -77,7 +77,7 @@ case class UnifiedMemoryMap(
     mask = io.dbus.wmask
   )
 
-  val peripherals = new Peripherals(io.dbus, io.sw)
+  val peripherals = new Peripherals(io.dbus, io.sw, io.uartTx, io.uartRx)
 
   io.dbus.rdata := peripherals.rdata
   when(hitRom) { io.dbus.rdata := rom.readAsync(romIndex(addr), writeFirst) }

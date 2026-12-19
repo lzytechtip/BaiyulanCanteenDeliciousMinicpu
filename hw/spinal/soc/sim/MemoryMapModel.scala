@@ -7,7 +7,7 @@ class MemoryMapModel(program: Seq[BigInt]) {
 
   private val imem: IndexedSeq[Long] = image(program).map(_.toLong).toIndexedSeq
   private val dmem = Array.fill[Long](dmemWords)(0)
-  private val peripherals = new PeripheralsModel
+  val peripherals = new PeripheralsModel
 
   def led: Long = peripherals.led
   def seg: Long = peripherals.seg
@@ -18,9 +18,10 @@ class MemoryMapModel(program: Seq[BigInt]) {
   // Instruction at byte address pc (instruction space).
   def fetch(pc: Long): Long = if (inLowMemory(pc)) imem(wordIndex(pc)) else 0
 
-  // Word read from the data space at byte address addr, with the switches at sw.
-  def read(addr: Long, sw: Int): Long =
-    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw)
+  // Word read from the data space at byte address addr, with the switches at sw and the UART
+  // streams as `uart` shows them.
+  def read(addr: Long, sw: Int, uart: UartView = UartView.idle): Long =
+    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw, uart)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   def write(addr: Long, data: Long, mask: Int): Unit =
