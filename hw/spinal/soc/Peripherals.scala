@@ -14,6 +14,8 @@ import spinal.lib._
 //                received byte (low 8 bits). See below.
 //   0xFFFF_F810  UART status: read only. Bit 0 rxValid: a received byte is waiting.
 //                Bit 1 txReady: the UART can take a byte to send. The other bits read 0.
+//   0xFFFF_F814  push buttons: read only, btn[4:0] in the low 5 bits, 1 = pressed. Bit i is button
+//                S<i> of the board (see BoardTop). The level as it is now: no debouncing, no latching.
 //
 // Each register is the aligned word at its address. Stores honour the byte mask, so byte stores
 // (sb, sh) work too. `rdata` is what a load at dbus.addr reads from these registers: 0 when the
@@ -27,7 +29,7 @@ import spinal.lib._
 //           rxValid is 0 gives 0 and takes nothing. Only dbus.read takes a byte: the core raises it
 //           exactly once per load instruction (minicpu.DBus), while dbus.addr alone may point here
 //           in cycles that are no load at all.
-class Peripherals(dbus: DBus, sw: Bits, uartTx: Stream[Bits], uartRx: Stream[Bits]) extends Area {
+class Peripherals(dbus: DBus, sw: Bits, btn: Bits, uartTx: Stream[Bits], uartRx: Stream[Bits]) extends Area {
   import Peripherals._
 
   val hitLed = isWord(dbus.addr, ledAddr)
@@ -35,6 +37,7 @@ class Peripherals(dbus: DBus, sw: Bits, uartTx: Stream[Bits], uartRx: Stream[Bit
   val hitSeg = isWord(dbus.addr, segAddr)
   val hitUartData = isWord(dbus.addr, uartDataAddr)
   val hitUartStatus = isWord(dbus.addr, uartStatusAddr)
+  val hitBtn = isWord(dbus.addr, btnAddr)
 
   val led = Reg(Bits(16 bits)) init 0
   val seg = Reg(Bits(32 bits)) init 0
@@ -61,6 +64,7 @@ class Peripherals(dbus: DBus, sw: Bits, uartTx: Stream[Bits], uartRx: Stream[Bit
   when(hitSeg) { rdata := seg }
   when(hitUartData && uartRx.valid) { rdata := uartRx.payload.resized }
   when(hitUartStatus) { rdata := uartStatus }
+  when(hitBtn) { rdata := btn.resized }
 }
 
 object Peripherals {
@@ -69,12 +73,13 @@ object Peripherals {
   val segAddr = 0xfffff808L
   val uartDataAddr = 0xfffff80cL
   val uartStatusAddr = 0xfffff810L
+  val btnAddr = 0xfffff814L
 
   // Bits of the UART status register.
   val rxValidBit = 0
   val txReadyBit = 1
 
-  val all: Seq[Long] = Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr)
+  val all: Seq[Long] = Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr, btnAddr)
 
   // Whether addr is in the aligned word at `base`.
   def isWord(addr: UInt, base: Long): Bool = addr(31 downto 2) === U(base >> 2, 30 bits)

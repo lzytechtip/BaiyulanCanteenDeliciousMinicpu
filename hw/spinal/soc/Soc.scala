@@ -6,7 +6,7 @@ import spinal.lib._
 import spinal.lib.com.uart.Uart
 
 // The system on chip: the CPU core and everything it talks to (MemoryMap), with no board details.
-// BoardTop adds the clock, the pins, the switch synchronizer and the display scan.
+// BoardTop adds the clock, the pins, the switch and button synchronizers and the display scan.
 //
 // `program` is the program's words, e.g. minicpu.Program.build("programs/fib"). Where they go depends
 // on the layout: into the instruction memory at address 0 (harvard), or into the RAM at 0x0001_0000
@@ -26,6 +26,7 @@ case class Soc(
 ) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
+    val btn = in Bits (5 bits)
     val led = out Bits (16 bits)
     val seg = out Bits (32 bits)
     val halted = out Bool ()
@@ -38,6 +39,7 @@ case class Soc(
   core.io.ibus <> memoryMap.io.ibus
   core.io.dbus <> memoryMap.io.dbus
   memoryMap.io.sw := io.sw
+  memoryMap.io.btn := io.btn
   io.led := memoryMap.io.led
   io.seg := memoryMap.io.seg
 

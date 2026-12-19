@@ -11,6 +11,11 @@ import spinal.lib.com.uart.Uart
 //   clk       100 MHz oscillator (pin P17)
 //   sw[7:0]   slide switches, bit order of the official EGo1.xdc (sw[0] = pin P5)
 //             -> the switch register at 0xFFFF_F804
+//   btn[4:0]  the five push buttons, bit order of the official EGo1.xdc (btn[i] = btn_pin[i] = S<i>),
+//             high while pressed -> the button register at 0xFFFF_F814. On the board they form a cross:
+//                      S4
+//                  S3  S2  S0
+//                      S1
 //   led[15:0] <- the LED register at 0xFFFF_F800
 //   8 seven-segment digits <- the display register at 0xFFFF_F808, in hex; the decimal point of the
 //             rightmost digit lights once the program has halted
@@ -20,7 +25,7 @@ import spinal.lib.com.uart.Uart
 // Clock: with the single-cycle core one cycle has to fit a whole instruction (fetch, register
 // read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
 // oscillator, so an MMCM makes 25 MHz (40 ns) from it, and the whole SoC, the display scan and the
-// switch synchronizer run on that one clock: there is no clock domain crossing inside. The
+// switch and button synchronizers run on that one clock: there is no clock domain crossing inside. The
 // pipelined cores run on the same 25 MHz for now; whether they fit a faster clock is up to the
 // Vivado timing report.
 //
@@ -56,6 +61,7 @@ case class BoardTop(
   val io = new Bundle {
     val clk = in Bool ()
     val sw = in Bits (8 bits)
+    val btn = in Bits (5 bits)
     val led = out Bits (16 bits)
     // Common cathode: a segment lights when its bit is high. Bit order {dp, g, f, e, d, c, b, a}.
     // seg0 drives the left group of 4 digits, seg1 the right group.
@@ -109,11 +115,13 @@ case class BoardTop(
   )
 
   val system = new ClockingArea(socCd) {
-    // The switches are asynchronous to the clock: two flip-flops before use.
+    // The switches and buttons are asynchronous to the clock: two flip-flops before use.
     val sw = BufferCC(io.sw, init = B(0, 8 bits))
+    val btn = BufferCC(io.btn, init = B(0, 5 bits))
 
     val soc = Soc(program, coreKind, layout, uartDivider)
     soc.io.sw := sw
+    soc.io.btn := btn
     io.led := soc.io.led
     // rxd is asynchronous too, but UartCtrl synchronizes it itself (see UartPort).
     io.uart <> soc.io.uart

@@ -18,7 +18,7 @@
 
 ```
 ┌──────────────────────────── BoardTop ─────────────────────────────┐
-│  时钟（100 MHz 降到 25 MHz）、引脚、开关同步、数码管扫描             │
+│  时钟（100 MHz 降到 25 MHz）、引脚、开关按键同步、数码管扫描         │
 │  ┌──────────────────────────── SoC ────────────────────────────┐  │
 │  │  ┌──────────┐  取指   ┌────────────┐                          │  │
 │  │  │          │ ──────▶ │ 指令存储器  │                          │  │
@@ -32,7 +32,7 @@
 
 - **Core**：只管执行指令，对外只有取指和读写数据两组接口，不知道板子上有什么。
 - **SoC**：把 Core、存储器和外设接起来。地址译码按地址把读写分给各个部件，外设都是**内存映射**（MMIO）的：程序往 LED 的地址 `sw` 就能点灯，从开关的地址 `lw` 就能读开关。
-- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及；流水线核暂时也跑 25 MHz），把开关同步进来，扫描数码管，接引脚（包括通往电脑的 USB 串口）。
+- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及；流水线核暂时也跑 25 MHz），把开关和按键同步进来，扫描数码管，接引脚（包括通往电脑的 USB 串口）。
 
 SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 的 `CoreKind`），三种核端口相同，SoC 其余部分不随之改变：
 
@@ -106,6 +106,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F808` | 数码管：写入的 32 位数以十六进制显示在 8 位数码管上，可读回 |
 | 数据（`dbus`） | `0xFFFF_F80C` | UART 数据：`sw` 发送写入值的低 8 位；`lw` 取走最早收到的一个字节（低 8 位），没有收到字节时读出 0 |
 | 数据（`dbus`） | `0xFFFF_F810` | UART 状态：只读。第 0 位 rxValid：有收到的字节等着读；第 1 位 txReady：可以发送。其余位为 0 |
+| 数据（`dbus`） | `0xFFFF_F814` | 按键：只读，低 5 位是 `btn[4:0]`，第 i 位是按键 S*i*，按住时为 1。其余位为 0 |
 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
 - 取指超出 IMEM 得到 0。
@@ -117,7 +118,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_1FFF` | RAM，8 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
-| `0xFFFF_F800`–`0xFFFF_F810` | LED、开关、数码管、UART 数据、UART 状态，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态只读） |
+| `0xFFFF_F800`–`0xFFFF_F814` | LED、开关、数码管、UART 数据、UART 状态、按键，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
@@ -125,12 +126,21 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两种布局共同的规则：
 
-- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态。`0xFFFF_F814`–`0xFFFF_FFFF` 留给以后的外设。
+- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键。`0xFFFF_F818`–`0xFFFF_FFFF` 留给以后的外设。
 - 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
 - 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
   - 发送：先查 txReady 为 1，再往数据寄存器 `sw`（或写到第 0 个字节的 `sb`）。txReady 为 0 时写入的字节直接丢掉。
   - 接收：先查 rxValid 为 1，再从数据寄存器 `lw`，每条 `lw` 取走一个字节，读状态寄存器不取走。接收 FIFO 满了以后再到的字节会丢掉，所以程序要及时读。
+- **按键**：板上 5 个按键排成十字，位序和官方 `EGo1.xdc` 的 `btn_pin[4:0]` 一致：
+
+  ```
+          S4 (bit 4)
+  S3 (bit 3)  S2 (bit 2)  S0 (bit 0)
+          S1 (bit 1)
+  ```
+
+  读到的是此刻的电平（经过两级触发器同步），硬件不消抖、不锁存：按住多久就读到多久的 1，松开就变回 0。机械按键按下和松开的一瞬间会抖动几毫秒，程序要数按了几次时，得自己消抖（例如连续几次读到同一个值才算数）。
 
 #### 程序和链接脚本
 
@@ -226,11 +236,11 @@ hw/
 │   │   ├── MemoryLayout.scala       选存储器布局（MemoryLayout），两种布局共用的端口
 │   │   ├── MemoryMap.scala          哈佛布局：IMEM、DMEM、地址译码
 │   │   ├── UnifiedMemoryMap.scala   统一布局：Boot ROM、双端口 RAM、地址译码
-│   │   ├── Peripherals.scala        LED/开关/数码管/UART 寄存器，两种布局共用
+│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键寄存器，两种布局共用
 │   │   ├── UartPort.scala           串口：SpinalHDL 的 UartCtrl 加收发 FIFO
 │   │   ├── Soc.scala                Core + 存储器 + 串口 + 停机，CoreKind 选核
 │   │   ├── SevenSegment.scala       数码管扫描
-│   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关同步、引脚
+│   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关按键同步、引脚
 │   │   └── sim/
 │   │       ├── MemoryMapSim.scala       直接驱动总线测 MemoryMap
 │   │       ├── MemoryMapModel.scala     哈佛布局地址表的参考模型
@@ -242,7 +252,7 @@ hw/
 │   │       ├── UartSerial.scala         仿真里的电脑一端：按位收发串口帧
 │   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
-│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契和串口回显的结果
+│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显和按键的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
 │   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
@@ -269,7 +279,7 @@ sw/                           跑在 miniCPU 上的程序
 ├── link-boot.ld              统一布局 Boot ROM 的链接脚本：从地址 0 开始
 ├── link-unified.ld           统一布局程序的链接脚本：从 RAM 的 0x0001_0000 开始，允许数据段
 ├── tests/                    CPU 测试程序，带手算的期望值
-├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、led_halt.S（测停机）
+├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、led_halt.S（测停机）
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
@@ -312,7 +322,8 @@ sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满
 sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
                                               #   统一布局跑 sw/unified/ 里带 # expect: 的程序（rv32i 核）
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
-                                              #   跑 echo：从串口发 256 个字节，检查原样发回（三种核各一遍）；
+                                              #   跑 echo：从串口发 256 个字节，检查原样发回；
+                                              #   跑 buttons：按下 32 种按键组合，看 LED 和数码管（三种核各一遍）；
                                               #   统一布局跑 fib_table（rv32i 核）
 ```
 
@@ -353,6 +364,7 @@ tests/compare: instruction 3 at pc 0x00000008 (slt x3, x1, x2): x3 expected 0x00
 ```sh
 sbt "soc/runMain soc.BoardTopVerilog"               # → hw/gen/soc/BoardTop.v，IMEM 里装 sw/programs/fib.S，默认核 rv32i
 sbt "soc/runMain soc.BoardTopVerilog programs/echo" # 串口回显，见下面"板上操作（echo 程序）"
+sbt "soc/runMain soc.BoardTopVerilog programs/buttons"  # 按键，见下面"板上操作（buttons 程序）"
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
 sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
@@ -405,6 +417,16 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 | 8 位数码管 | 一共收到了多少个字节，十六进制 |
 
 终端里看不到字时，看数码管：数字在增加，说明板子收到了，问题在发送方向；数字不动，说明板子没收到，先检查端口和波特率。
+
+### 板上操作（buttons 程序）
+
+用 `programs/buttons` 生成 Verilog 再综合、下载。
+
+| 板上资源 | 作用 |
+|---|---|
+| 5 个按键 S0–S4 | 按住哪个，对应的灯就亮，可以同时按几个 |
+| LED 0–4 | LED *i* 显示按键 S*i*：右 S0 → LED 0，下 S1 → LED 1，中 S2 → LED 2，左 S3 → LED 3，上 S4 → LED 4 |
+| 8 位数码管 | 按键寄存器的值，十六进制（例如同时按住上和右是 `00000011`） |
 
 ## 热身项目：斐波那契计算器
 

@@ -38,6 +38,7 @@ object SocSim extends App {
         val cd = dut.clockDomain
         val core = dut.core.io
         dut.io.sw #= 0
+        dut.io.btn #= 0
         dut.io.uart.rxd #= true // serial line idle
         cd.forkStimulus(period = 10)
         cd.waitSampling()
@@ -137,6 +138,7 @@ object SocSim extends App {
     val kind = CoreKind.PipelineRv32i
     val layout = MemoryLayout.unified()
     val sw = 0x3c
+    val btn = 0x0a
     val maxCycles = 10000
     val program = Program.build(name)
     Config.sim
@@ -158,6 +160,7 @@ object SocSim extends App {
         def hex(v: Long) = f"0x$v%08x"
 
         dut.io.sw #= sw
+        dut.io.btn #= btn
         dut.io.uart.rxd #= true // serial line idle
         cd.forkStimulus(period = 10)
         cd.waitSampling()
@@ -183,9 +186,9 @@ object SocSim extends App {
             txReady = streams.uartTx.ready.toBoolean
           )
           val addr = core.dbus.addr.toLong
-          if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != model.read(addr, sw, uart))
+          if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != model.read(addr, sw, btn, uart))
             fail(
-              s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(model.read(addr, sw, uart))}"
+              s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(model.read(addr, sw, btn, uart))}"
             )
 
           if (core.commit.valid.toBoolean) {

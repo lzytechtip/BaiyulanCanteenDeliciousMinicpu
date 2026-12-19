@@ -13,8 +13,9 @@ import scala.collection.mutable
 //      decimal point lit (the halt indicator), and the LEDs keep 0x5555.
 //   3. sw/programs/echo.S: the PC sends every byte value 0..255 back to back on uart_rxd; each
 //      comes back on uart_txd in order, the LEDs show the last byte and the display the count.
+//   4. sw/programs/buttons.S: for every combination of held buttons, the LEDs and the display show it.
 // All run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
-//   4. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
+//   5. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
 //      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
@@ -98,6 +99,7 @@ object BoardTopSim extends App {
   def checkFib(dut: BoardTop, what: String): Unit = {
     val cd = ClockDomain(dut.io.clk)
     dut.io.sw #= 0
+    dut.io.btn #= 0
     dut.io.uart.rxd #= true
     cd.forkStimulus(period = period)
     for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
@@ -119,6 +121,7 @@ object BoardTopSim extends App {
     compile("programs/led_halt", kind).doSim(seed = 42) { dut =>
       val cd = ClockDomain(dut.io.clk)
       dut.io.sw #= 0xff
+      dut.io.btn #= 0
       dut.io.uart.rxd #= true
       cd.forkStimulus(period = period)
       val expected = Seen(leds = 0x5555, value = 0xffffaaaaL, dots = 0x01)
@@ -131,6 +134,7 @@ object BoardTopSim extends App {
     compile("programs/echo", kind).doSim(seed = 42) { dut =>
       val cd = ClockDomain(dut.io.clk)
       dut.io.sw #= 0
+      dut.io.btn #= 0
       dut.io.uart.rxd #= true // the line idles high
       cd.forkStimulus(period = period)
       val echoed = mutable.Queue[Int]()
@@ -152,9 +156,25 @@ object BoardTopSim extends App {
       println(s"${kind.name} core, echo: 256 bytes echoed back in order; LEDs FF, display 00000100")
       println(s"BoardTopSim echo passed on the ${kind.name} core")
     }
+
+    // 4. Buttons: hold each combination of S0..S4 in turn. 0 comes late: right after reset the
+    //    board already shows 0. The switches must not matter.
+    compile("programs/buttons", kind).doSim(seed = 42) { dut =>
+      val cd = ClockDomain(dut.io.clk)
+      dut.io.sw #= 0xff
+      dut.io.btn #= 0
+      dut.io.uart.rxd #= true
+      cd.forkStimulus(period = period)
+      for (v <- (1 until 32) :+ 0) {
+        dut.io.btn #= v
+        waitFor(dut, cd, Seen(leds = v, value = v, dots = 0), f"${kind.name} core, buttons, btn=0x$v%02x")
+      }
+      println(s"${kind.name} core, buttons: all 32 combinations of S0..S4 shown on the LEDs and the display")
+      println(s"BoardTopSim buttons passed on the ${kind.name} core")
+    }
   }
 
-  // 3. Fibonacci from a table, in the unified layout.
+  // 5. Fibonacci from a table, in the unified layout.
   val kind = CoreKind.PipelineRv32i
   compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkFib(dut, s"unified layout, ${kind.name} core, fib_table")

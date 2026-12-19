@@ -1,6 +1,6 @@
 package soc
 
-// Reference model of Peripherals: the LED, switch, display and UART registers, in plain Scala.
+// Reference model of Peripherals: the LED, switch, display, UART and button registers, in plain Scala.
 // Words are Longs holding unsigned 32-bit values.
 //
 // The UART behind the registers is not modelled here: each cycle the caller says what its two byte
@@ -15,14 +15,15 @@ class PeripheralsModel {
 
   def hit(addr: Long): Boolean = all.exists(isWord(addr, _))
 
-  // Word read at byte address addr, with the switches at sw and the UART streams as `uart` shows
-  // them; 0 if addr is none of the registers.
-  def read(addr: Long, sw: Int, uart: UartView = UartView.idle): Long =
+  // Word read at byte address addr, with the switches at sw, the buttons at btn and the UART streams
+  // as `uart` shows them; 0 if addr is none of the registers.
+  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle): Long =
     if (isWord(addr, ledAddr)) led
     else if (isWord(addr, swAddr)) sw & 0xffL
     else if (isWord(addr, segAddr)) seg
     else if (isWord(addr, uartDataAddr)) uart.rx.getOrElse(0).toLong
     else if (isWord(addr, uartStatusAddr)) uart.status
+    else if (isWord(addr, btnAddr)) btn & 0x1fL
     else 0
 
   // Store at the clock edge, byte i written when bit i of mask is set; ignored elsewhere.

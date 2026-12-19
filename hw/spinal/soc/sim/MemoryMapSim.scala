@@ -12,7 +12,7 @@ import scala.util.Random
 // registers do with them.
 object MemoryMapSim extends App {
   import MemoryMap._
-  import Peripherals.{uartDataAddr, uartStatusAddr}
+  import Peripherals.{btnAddr, uartDataAddr, uartStatusAddr}
 
   // A random program almost filling the instruction memory, so every IMEM word gets checked
   // and the zero padding after the program too.
@@ -34,6 +34,7 @@ object MemoryMapSim extends App {
     val cd = dut.clockDomain
     val model = new MemoryMapModel(program)
     var sw = 0
+    var btn = 0
 
     dut.io.ibus.pc #= 0
     dut.io.dbus.addr #= 0
@@ -42,6 +43,7 @@ object MemoryMapSim extends App {
     dut.io.dbus.wdata #= 0
     dut.io.dbus.wmask #= 0
     dut.io.sw #= 0
+    dut.io.btn #= 0
     dut.io.uartRx.valid #= false
     dut.io.uartRx.payload #= 0
     dut.io.uartTx.ready #= true
@@ -67,6 +69,7 @@ object MemoryMapSim extends App {
       dut.io.dbus.wdata #= data
       dut.io.dbus.wmask #= mask
       dut.io.sw #= sw
+      dut.io.btn #= btn
       dut.io.uartRx.valid #= uart.rx.isDefined
       dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // payload is don't-care when not valid
       dut.io.uartTx.ready #= uart.txReady
@@ -75,7 +78,7 @@ object MemoryMapSim extends App {
       val expectedInst = model.fetch(pc)
       assert(inst == expectedInst, f"fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
       val rdata = dut.io.dbus.rdata.toLong
-      val expectedData = model.read(addr, sw, uart)
+      val expectedData = model.read(addr, sw, btn, uart)
       assert(rdata == expectedData, f"read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x")
       assert(dut.io.led.toLong == model.led, f"led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
       assert(dut.io.seg.toLong == model.seg, f"seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
@@ -135,6 +138,16 @@ object MemoryMapSim extends App {
     write(swAddr, 0xffffffffL) // ignored
     read(swAddr)
 
+    // 4b. Buttons: read only, low 5 bits; every combination, then a store that must be ignored.
+    for (v <- 0 until 32) {
+      btn = v
+      read(btnAddr)
+    }
+    write(btnAddr, 0xffffffffL)
+    read(btnAddr)
+    btn = 0
+    read(btnAddr)
+
     // 5. Display register: 32 bits, read back, drive io.seg.
     write(segAddr, 0xb11924e1L)
     read(segAddr)
@@ -146,8 +159,8 @@ object MemoryMapSim extends App {
     UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart))
 
     // 7. Unmapped addresses read 0 and ignore stores.
-    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff814L,
-      0xfffff818L, 0xfffffffcL)
+    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff818L,
+      0xfffff81cL, 0xfffffffcL)
     for (a <- unmapped) {
       write(a, 0xffffffffL)
       read(a)
@@ -157,20 +170,22 @@ object MemoryMapSim extends App {
 
     // 8. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses; the
     //    UART streams change at random too.
-    def randomAddr(): Long = simRandom.nextInt(12) match {
+    def randomAddr(): Long = simRandom.nextInt(13) match {
       case 0 | 1 | 2 | 3 | 4 => simRandom.nextInt(dmemWords) * 4L
       case 5                 => ledAddr
       case 6                 => swAddr
       case 7                 => segAddr
       case 8                 => uartDataAddr
       case 9                 => uartStatusAddr
-      case 10                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
+      case 10                => btnAddr
+      case 11                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
       case _                 => simRandom.nextLong() & 0xfffffffcL
     }
     def randomPc(): Long =
       if (simRandom.nextInt(8) == 0) simRandom.nextLong() & 0xfffffffcL else simRandom.nextInt(imemWords) * 4L
     for (_ <- 0 until 20000) {
       if (simRandom.nextInt(50) == 0) sw = simRandom.nextInt(256)
+      if (simRandom.nextInt(50) == 0) btn = simRandom.nextInt(32)
       cycle(
         pc = randomPc(),
         addr = randomAddr(),

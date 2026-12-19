@@ -4,6 +4,7 @@
 ##   our port   official port
 ##   clk        sys_clk_in
 ##   sw[i]      sw_pin[i]
+##   btn[i]     btn_pin[i]
 ##   led[i]     led_pin[i]
 ##   seg0[i]    seg_data_0_pin[i]
 ##   seg1[i]    seg_data_1_pin[i]
@@ -25,6 +26,14 @@ set_property -dict {PACKAGE_PIN R2 IOSTANDARD LVCMOS33} [get_ports {sw[4]}]
 set_property -dict {PACKAGE_PIN M4 IOSTANDARD LVCMOS33} [get_ports {sw[5]}]
 set_property -dict {PACKAGE_PIN N4 IOSTANDARD LVCMOS33} [get_ports {sw[6]}]
 set_property -dict {PACKAGE_PIN R1 IOSTANDARD LVCMOS33} [get_ports {sw[7]}]
+
+## Push buttons -> button register (0xFFFF_F814), high while pressed. btn[i] = button S<i>.
+## On the board they form a cross: S4 up, S1 down, S3 left, S0 right, S2 in the middle.
+set_property -dict {PACKAGE_PIN R11 IOSTANDARD LVCMOS33} [get_ports {btn[0]}]
+set_property -dict {PACKAGE_PIN R17 IOSTANDARD LVCMOS33} [get_ports {btn[1]}]
+set_property -dict {PACKAGE_PIN R15 IOSTANDARD LVCMOS33} [get_ports {btn[2]}]
+set_property -dict {PACKAGE_PIN V1  IOSTANDARD LVCMOS33} [get_ports {btn[3]}]
+set_property -dict {PACKAGE_PIN U4  IOSTANDARD LVCMOS33} [get_ports {btn[4]}]
 
 ## LEDs <- LED register (0xFFFF_F800), high = on. led[0] = F6.
 set_property -dict {PACKAGE_PIN F6 IOSTANDARD LVCMOS33} [get_ports {led[0]}]
@@ -80,10 +89,10 @@ set_property -dict {PACKAGE_PIN G6 IOSTANDARD LVCMOS33} [get_ports {an[7]}]
 set_property -dict {PACKAGE_PIN N5 IOSTANDARD LVCMOS33} [get_ports uart_rxd]
 set_property -dict {PACKAGE_PIN T4 IOSTANDARD LVCMOS33} [get_ports uart_txd]
 
-## Switches, LEDs, display and UART are slow IO: no timing requirement on them.
-## (The switches and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
+## Switches, buttons, LEDs, display and UART are slow IO: no timing requirement on them.
+## (The switches, the buttons and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
 ## from registers. At 115200 baud one bit lasts 216 clock cycles.)
-set_false_path -from [get_ports {sw[*] uart_rxd}]
+set_false_path -from [get_ports {sw[*] btn[*] uart_rxd}]
 set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd}]
 
 ## Configuration bank is 3.3 V

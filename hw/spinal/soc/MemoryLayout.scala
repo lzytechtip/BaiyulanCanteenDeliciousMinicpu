@@ -11,6 +11,7 @@ case class MemoryMapIo() extends Bundle {
   val ibus = slave(IBus())
   val dbus = slave(DBus())
   val sw = in Bits (8 bits)
+  val btn = in Bits (5 bits)
   val led = out Bits (16 bits)
   val seg = out Bits (32 bits)
   val uartTx = master(Stream(Bits(8 bits)))
