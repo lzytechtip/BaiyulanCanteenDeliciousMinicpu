@@ -18,7 +18,7 @@ OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 __ram_start = 0x00010000;
-__ram_size = 16K;
+__ram_size = 64K;
 
 SECTIONS
 {

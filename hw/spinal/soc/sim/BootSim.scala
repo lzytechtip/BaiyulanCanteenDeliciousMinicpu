@@ -44,7 +44,7 @@ object BootSim extends App {
   }
 
   // The SoC running since power-up, with 10 on the switches, and the PC.
-  class Bench(dut: Soc) {
+  class Bench(dut: Soc, watchCommits: Boolean = true) {
     val cd = dut.clockDomain
     dut.io.sw #= 10
     dut.io.btn #= 0
@@ -57,9 +57,10 @@ object BootSim extends App {
     val pc = new UartLoader(dut.io.uart.rxd, received, bitTime, "BootSim")
 
     // How often the core has started at address 0, and how many instructions have run from the RAM.
+    // Looking at every cycle is slow, so the part that does not need it goes without (watchCommits = false).
     var starts = 0
     var fromRam = 0
-    cd.onSamplings {
+    if (watchCommits) cd.onSamplings {
       if (dut.core.io.commit.valid.toBoolean) {
         val at = dut.core.io.commit.pc.toLong
         if (at == 0) starts += 1
@@ -78,7 +79,7 @@ object BootSim extends App {
     // After a load of an image that starts with led_halt: it runs and halts. It stores 0x5555 in the word
     // after its own image.
     def checkRun(image: Seq[BigInt], what: String): Unit = {
-      for (_ <- 0 until 2000 if !dut.io.halted.toBoolean) bits(1)
+      for (_ <- 0 until 10000 if !dut.io.halted.toBoolean) bits(1)
       assert(dut.io.halted.toBoolean, s"$what: the program did not halt")
       assert(dut.io.led.toInt == 0x5555 && seg == 0x10000, f"$what: LEDs 0x${dut.io.led.toInt}%04x, display $seg%08x")
       checkRam(image.padTo(ramWords, BigInt(0)).updated(ledHalt.size, BigInt(0x5555)), what)
@@ -123,8 +124,9 @@ object BootSim extends App {
   }
 
   if (parts.contains("images")) compiled.doSim("images", seed = 42) { dut =>
-    val bench = new Bench(dut)
+    val bench = new Bench(dut, watchCommits = false)
     import bench._
+    disableSimWave() // it takes 16 million cycles; take this line out to look for an error
 
     // 4. The largest image, then a small one.
     val full = ledHalt ++ Seq.fill(ramWords - ledHalt.size)(BigInt(32, simRandom.self))

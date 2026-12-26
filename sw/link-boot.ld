@@ -13,7 +13,7 @@ OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 __rom_size = 1K;
-__ram_size = 16K;
+__ram_size = 64K;
 _ram_start = 0x00010000;
 _ram_end = _ram_start + __ram_size;
 

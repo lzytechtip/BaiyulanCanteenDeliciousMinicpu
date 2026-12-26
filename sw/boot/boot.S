@@ -22,7 +22,8 @@
 # The program finds the machine as after power-up: the RAM after the image is zero, and so are the
 # peripheral registers. (The VGA text memory keeps the old text, and the timer runs on.)
 #
-# The display shows B007nnnn while loading, nnnn = bytes stored so far, and B007EEEE after an error.
+# The display shows B007nnnn while loading, nnnn = bytes stored so far (B0080000 when
+# the image fills the whole RAM), and B007EEEE after an error.
 #
 # There is no stack, because the image may fill the whole RAM: everything is in registers.
 #   s0  the CRC so far            s3  end of the image in the RAM

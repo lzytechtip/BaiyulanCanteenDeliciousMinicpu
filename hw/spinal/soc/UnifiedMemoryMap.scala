@@ -10,7 +10,7 @@ import spinal.lib._
 //   0x0000_0000-0x0000_03FF  boot ROM, 1 KiB: fetch and load; stores are ignored.
 //                            Holds the boot code (sw/boot/boot.S): it jumps to the RAM, or after a
 //                            break on the serial line loads a program from there into the RAM.
-//   0x0001_0000-0x0001_3FFF  RAM, 16 KiB: fetch, load and byte-masked store. Starts with the
+//   0x0001_0000-0x0001_FFFF  RAM, 64 KiB: fetch, load and byte-masked store. Starts with the
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
 //   0xFFFF_0000-0xFFFF_1FFF  VGA text memory, write only (see Peripherals and VgaText)
@@ -18,13 +18,22 @@ import spinal.lib._
 //                            Peripherals): dbus only, a fetch there reads 0
 //   Anything else reads as 0 on both buses, and stores to it are ignored.
 //
-// Reads are combinational on both buses and stores take effect at the next rising clock edge,
-// as the core contract (README, "Core 接口") requires. A store is seen by a fetch of the same
+// To the core, reads look combinational on both buses and stores take effect at the next rising clock
+// edge, as the core contract (README, "Core 接口") requires. A store is seen by a fetch of the same
 // word from the next cycle on. Decoding is exact: nothing appears twice in the address space.
 //
-// The RAM is distributed (LUT) RAM with two ports: dbus reads and writes through one (its read
-// and write share dbus.addr), ibus reads through the other. That is what Xilinx's dual-port LUT
-// RAM (RAM64X1D and its larger relatives) provides; it costs many LUTs, so ramBytes is kept small.
+// The RAM is block RAM (BRAM) with two ports: dbus reads and writes through one, ibus reads through the
+// other. Block RAM only answers at a clock edge, but the core wants the word in the same cycle. So the RAM
+// works on the falling edge, in the middle of the cycle:
+//
+//   rising edge     the core puts out pc and dbus.addr, straight from registers in the pipelined cores
+//   falling edge    the RAM takes the addresses and does the store
+//   rising edge     the core takes inst and rdata
+//
+// Both halves of the way must fit in half a cycle, 20 ns at 25 MHz; Vivado's timing report checks that by
+// itself. (The single-cycle core computes dbus.addr first, which may be too slow for this.) At the falling
+// edge both ports read the old word, so also for a store and a fetch of the same word in one cycle the
+// fetch gets the word from before the store.
 //
 // Constructor parameters:
 //   boot      words of the boot ROM, from address 0
@@ -53,31 +62,39 @@ case class UnifiedMemoryMap(
   private def romIndex(addr: UInt): UInt = addr(romBits - 1 downto 2)
   private def ramIndex(addr: UInt): UInt = addr(ramBits - 1 downto 2)
 
-  // writeFirst on the reads only silences SpinalHDL's warning: an asynchronous read always shows
-  // the current contents.
+  // writeFirst on the ROM's reads only silences SpinalHDL's warning: nothing writes it.
   val rom = Mem(Bits(32 bits), romWords) init MemoryImage(boot, romWords, "boot ROM").map(w => B(w, 32 bits))
   rom.addAttribute("rom_style", "distributed")
 
   val ram = Mem(Bits(32 bits), ramWords) init MemoryImage(program, ramWords, "RAM").map(w => B(w, 32 bits))
-  ram.addAttribute("ram_style", "distributed")
+  ram.addAttribute("ram_style", "block")
+
+  // The RAM's two ports, on the falling edge of the same clock (see the top).
+  private val fallingEdge =
+    ClockDomain.current.copy(config = ClockDomain.current.config.copy(clockEdge = FALLING))
+  val ramPorts = new ClockingArea(fallingEdge) {
+    // One address for the load and the store, so that they share a port of the block RAM.
+    val dataIndex = ramIndex(io.dbus.addr)
+    ram.write(
+      address = dataIndex,
+      data = io.dbus.wdata,
+      enable = io.dbus.write && inRam(io.dbus.addr),
+      mask = io.dbus.wmask
+    )
+    val data = ram.readSync(dataIndex, readUnderWrite = readFirst)
+    val inst = ram.readSync(ramIndex(io.ibus.pc), readUnderWrite = readFirst)
+  }
 
   // Instruction fetch: the boot ROM and the RAM, nothing else.
   val pc = io.ibus.pc
   io.ibus.inst := B(0, 32 bits)
   when(inRom(pc)) { io.ibus.inst := rom.readAsync(romIndex(pc), writeFirst) }
-  when(inRam(pc)) { io.ibus.inst := ram.readAsync(ramIndex(pc), writeFirst) }
+  when(inRam(pc)) { io.ibus.inst := ramPorts.inst }
 
   // Data: the boot ROM (read only), the RAM and the peripheral registers.
   val addr = io.dbus.addr
   val hitRom = inRom(addr)
   val hitRam = inRam(addr)
-
-  ram.write(
-    address = ramIndex(addr),
-    data = io.dbus.wdata,
-    enable = io.dbus.write && hitRam,
-    mask = io.dbus.wmask
-  )
 
   val peripherals =
     new Peripherals(
@@ -97,7 +114,7 @@ case class UnifiedMemoryMap(
 
   io.dbus.rdata := peripherals.rdata
   when(hitRom) { io.dbus.rdata := rom.readAsync(romIndex(addr), writeFirst) }
-  when(hitRam) { io.dbus.rdata := ram.readAsync(ramIndex(addr), writeFirst) }
+  when(hitRam) { io.dbus.rdata := ramPorts.data }
 
   io.led := peripherals.led
   io.seg := peripherals.seg
@@ -107,7 +124,7 @@ case class UnifiedMemoryMap(
 object UnifiedMemoryMap {
   val ramBase = 0x00010000L
   val defaultRomBytes = 1024
-  val defaultRamBytes = 16384
+  val defaultRamBytes = 65536
   // The boot code in the boot ROM: sw/boot/boot.S.
   val bootProgram = "boot/boot"
 

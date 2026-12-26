@@ -326,10 +326,10 @@ object BoardTopSim extends App {
     // The screen as it should be, from the top; `line` is what is typed, the rest what it answers.
     val lines = mutable.ArrayBuffer[String]()
     // Waits until the shell has drawn its first lines, after power-up or after it was loaded.
-    def started(): Unit = {
+    def started(cycles: Long = 100000): Unit = {
       lines.clear()
       lines ++= Seq(" Baiyulan shell v0.1", "Type help for the commands.", "")
-      sleep(100000L * period)
+      sleep(cycles * period)
     }
     def answer(line: String, answers: String*): Unit = {
       lines += s"> $line".reverse.dropWhile(_ == ' ').reverse
@@ -614,7 +614,7 @@ object BoardTopSim extends App {
     println(s"$what: fib_table loaded after the halt")
 
     pc.load(Program.build("c/shell"))
-    started()
+    started(250000) // the bootloader still clears the rest of the RAM
     assert(look(dut, cd) == Seen(0, 0, 0), s"$what: with the shell back the board shows ${look(dut, cd)}")
     command("led 6")
     command("sw", "0x2f (47)")

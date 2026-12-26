@@ -188,6 +188,7 @@ object SocSim extends App {
   def runUnifiedProgram(name: String, expectations: UnifiedExpectations): Unit = {
     val kind = CoreKind.PipelineRv32i
     val layout = MemoryLayout.unified()
+    val settled = 7 // cycles take 10, and the RAM reads at the falling edge, after 5
     val sw = 0x3c
     val btn = 0x0a
     // C programs spend most of their cycles in printf and in libgcc's multiply and divide loops.
@@ -224,14 +225,14 @@ object SocSim extends App {
         cd.forkStimulus(period = 10)
         cd.waitSampling()
 
-        // Run until halted, watching each cycle in its middle; a store takes effect at the edge
+        // Run until halted, watching each cycle after its falling edge; a store takes effect at the edge
         // that ends the cycle, in the hardware and then in the model.
         var cycles = 0
         var commits = 0
         var fromRam = 0
         var haltPc: Option[Long] = None
         val sent = new StringBuilder // bytes the UART took from the program
-        sleep(1)
+        sleep(settled)
         while (!dut.io.halted.toBoolean) {
           if (cycles >= maxCycles) fail(s"not halted after $maxCycles cycles (PC = ${hex(core.ibus.pc.toLong)})")
 
@@ -271,7 +272,7 @@ object SocSim extends App {
 
           if (core.dbus.write.toBoolean) model.write(addr, core.dbus.wdata.toLong, core.dbus.wmask.toInt)
           cd.waitSampling()
-          sleep(1)
+          sleep(settled)
           cycles += 1
         }
 
@@ -305,7 +306,7 @@ object SocSim extends App {
           if (!dut.io.halted.toBoolean || core.commit.valid.toBoolean || core.dbus.write.toBoolean)
             fail(s"$i cycles after the halt the core is not frozen")
           cd.waitSampling()
-          sleep(1)
+          sleep(settled)
         }
 
         println(

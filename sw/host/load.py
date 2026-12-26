@@ -26,7 +26,7 @@ from pathlib import Path
 
 SW = Path(__file__).resolve().parent.parent
 BAUD = 115200  # fixed by the hardware (UartPort.baudrate)
-RAM_BYTES = 16 * 1024  # fixed by the hardware (UnifiedMemoryMap.defaultRamBytes)
+RAM_BYTES = 64 * 1024  # fixed by the hardware (UnifiedMemoryMap.defaultRamBytes)
 BREAK_SECONDS = 0.05  # a break is anything longer than 14 bits, 0.12 ms
 ANSWERS = {
     b"L": "板子说程序的长度不对",

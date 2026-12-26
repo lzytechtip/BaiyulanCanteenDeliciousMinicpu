@@ -86,7 +86,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | | `rdWrite`、`rd`、`rdData` | 出 | 它写了哪个寄存器、写的什么值（写 x0 不算写） |
 
 - 复位（高电平有效）后 PC = `0x0000_0000`。
-- 两组总线都是组合逻辑读，单周期 CPU 当拍就能拿到指令和数据。所以 FPGA 上的存储器用 LUT 搭的分布式 RAM，不用 BRAM（BRAM 要晚一拍才出数据）。
+- 两组总线都是组合逻辑读，单周期 CPU 当拍就能拿到指令和数据。FPGA 上的 BRAM 要到时钟沿才出数据，所以哈佛布局的存储器用 LUT 搭的分布式 RAM；统一布局的 RAM 用 BRAM，但让它在时钟的**下降沿**工作：前半拍送地址，后半拍出数据，Core 看到的仍然是当拍有效。因此在统一布局里，`pc`、`addr`、`write`、`wdata`、`wmask` 要在前半拍（25 MHz 下 20 ns）内稳定。流水线核的地址直接来自寄存器，能满足；单周期核的 `addr` 要先经过 ALU，不保证。
 - `commit` 只给测试台、停机检测和调试用，不影响 Core 怎么执行。它对应课程模板里的 `regWriteEnable`、`regWriteAddress`、`regWriteData`。
 - **停机**：Core 把停机字 `0x00100073` 当空指令执行。运行 Core 的一方（仿真测试台或 SoC）看到 `commit` 提交了这个字，就认为程序结束了；SoC 之后一直拉高 `stall`，把 Core 冻住。
 - 13 条以外的指令，Core 也当空指令执行：不写寄存器、不写存储器，PC + 4。
@@ -124,11 +124,11 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|---|---|
 | `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)）：上电后直接跳到 RAM 起始地址；被串口的 break 重启后是 bootloader，从串口收一个程序放进 RAM 再跳过去 | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
-| `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
+| `0x0001_0000`–`0x0001_FFFF` | RAM，64 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
 | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB，和哈佛布局相同 | 0 | 0 | ✓ |
 | `0xFFFF_F800`–`0xFFFF_F82C` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动、键盘、键盘线路、定时器，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位、键盘、键盘线路、定时器只读） |
 
-- Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
+- Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 是双端口 BRAM，在时钟下降沿读写：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。64 KB 用 16 块 BRAM（全片 50 块）。Boot ROM 仍用 LUT 搭。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
 - 用 `sw` 写进 RAM 的字，从下一拍起就能被取指读到，所以 bootloader 可以先把程序写进 RAM 再跳过去。
 
@@ -182,7 +182,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   |---|---|---|---|
   | 哈佛 | `sw/tests/`、`sw/programs/` | [sw/link.ld](sw/link.ld) | 代码段放在地址 0。DMEM 初值全为 0，`lw` 又读不到 IMEM，所以程序不能有已初始化的数据，链接时遇到 `.data`、`.rodata` 会直接报错 |
   | 统一 | `sw/boot/` | [sw/link-boot.ld](sw/link-boot.ld) | Boot ROM 里的启动代码，从地址 0 开始。可以有 `.rodata`，不能有 `.data`、`.bss`（ROM 写不进去）。超过 1 KB 链接时报错 |
-  | 统一 | `sw/unified/`（汇编）、`sw/c/`（C） | [sw/link-unified.ld](sw/link-unified.ld) | 程序从 RAM 起始地址 `0x0001_0000` 开始，依次是 `.text`、`.rodata`、`.data`、`.tdata`、`.tbss`、`.bss`，`_stack_top` 是 RAM 末尾，栈从这里往下长。总大小超过 16 KB 链接时报错 |
+  | 统一 | `sw/unified/`（汇编）、`sw/c/`（C） | [sw/link-unified.ld](sw/link-unified.ld) | 程序从 RAM 起始地址 `0x0001_0000` 开始，依次是 `.text`、`.rodata`、`.data`、`.tdata`、`.tbss`、`.bss`，`_stack_top` 是 RAM 末尾，栈从这里往下长。总大小超过 64 KB 链接时报错 |
 
 - 统一布局的程序用完整的 RV32I 写，在 `rv32i` 核上运行，不受课程汇编器的写法限制（可以用 `lui`、`%hi`/`%lo`、`.rodata`、`.data` 等）。`# expect:` 行可以写寄存器，也可以写 `led`、`seg`（停机时 LED 和数码管寄存器的值）。
 - C 程序（`sw/c/`）和 C 运行时（`sw/crt/`）一起编译、链接，标准库是 picolibc：
@@ -219,7 +219,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
-| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader（[sw/host/load.py](sw/host/load.py) 从串口换程序）已上板 |
+| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader（[sw/host/load.py](sw/host/load.py) 从串口换程序）已上板；RAM 换成 64 KB 的 BRAM，已上板 |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、毫秒定时器、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；PS/2 键盘已上板；毫秒定时器已上板；SRAM 待做 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | ⏳ 命令行（shell 程序）已上板；其余 🍰🍰 |
 

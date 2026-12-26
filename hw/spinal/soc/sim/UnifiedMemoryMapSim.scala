@@ -108,7 +108,7 @@ object UnifiedMemoryMapSim extends App {
         dut.io.keyLine #= keyLine
         val ms = simRandom.nextLong() & 0xffffffffL | 1L
         dut.io.ms #= ms
-        sleep(1)
+        sleep(7) // after the falling edge, at 5, where the RAM reads
         val inst = dut.io.ibus.inst.toLong
         val expectedInst = model.fetch(pc)
         assert(inst == expectedInst, f"$where: fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")

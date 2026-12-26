@@ -57,8 +57,13 @@ case class Soc(
     // From a register, because glitches must not get into a reset. Also high during the SoC's reset.
     val reset = RegNext(pulse, init = True)
   }
-  // The clock domain of what a restart resets: the same clock, another reset.
-  private val programCd = ClockDomain.current.copy(reset = restart.reset)
+  // The clock domain of what a restart resets: the same clock, another reset. A synchronous one, so that the
+  // registers with the addresses of the block RAM change at clock edges only: an address that changes while
+  // the RAM takes it can spoil the contents, even without a store.
+  private val programCd = ClockDomain.current.copy(
+    reset = restart.reset,
+    config = ClockDomain.current.config.copy(resetKind = SYNC)
+  )
 
   val core = programCd(coreKind.build())
   val memoryMap = programCd(layout.build(program))
