@@ -18,6 +18,8 @@
 ##   vga_r[i]   vga_data_pin[i]
 ##   vga_g[i]   vga_data_pin[4+i]
 ##   vga_b[i]   vga_data_pin[8+i]
+##   ps2_clk    ps2_clk
+##   ps2_data   ps2_data
 
 ## 100 MHz oscillator. Only this clock is declared: Vivado derives the 25 MHz MMCM output clock
 ## (the one the SoC runs on) from it by itself.
@@ -118,11 +120,17 @@ set_property -dict {PACKAGE_PIN E6 IOSTANDARD LVCMOS33} [get_ports {vga_b[1]}]
 set_property -dict {PACKAGE_PIN E5 IOSTANDARD LVCMOS33} [get_ports {vga_b[2]}]
 set_property -dict {PACKAGE_PIN E7 IOSTANDARD LVCMOS33} [get_ports {vga_b[3]}]
 
-## Switches, buttons, LEDs, display, UART, audio and VGA are slow IO: no timing requirement on them.
-## (The switches, the buttons and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
+## PS/2 from the PIC24, which translates the USB keyboard in J4 -> keyboard register (0xFFFF_F824).
+## PS/2 wires are high when nobody pulls them low, so the FPGA's pull-ups are on (the official
+## constraints do not set them): without them a wire that no one drives could look like a clock.
+set_property -dict {PACKAGE_PIN K5 IOSTANDARD LVCMOS33 PULLUP true} [get_ports ps2_clk]
+set_property -dict {PACKAGE_PIN L4 IOSTANDARD LVCMOS33 PULLUP true} [get_ports ps2_data]
+
+## Switches, buttons, LEDs, display, UART, audio, VGA and PS/2 are slow IO: no timing requirement on them.
+## (The switches, the buttons, uart_rxd and the PS/2 wires go through a two flip-flop synchronizer; the outputs come straight
 ## from registers. At 115200 baud one bit lasts 216 clock cycles. One VGA pixel
 ## lasts 40 ns and all VGA pins come from registers, so a few ns between them do not show.)
-set_false_path -from [get_ports {sw[*] btn[*] uart_rxd}]
+set_false_path -from [get_ports {sw[*] btn[*] uart_rxd ps2_clk ps2_data}]
 set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd audio_pwm audio_sd vga_*}]
 
 ## Configuration bank is 3.3 V

@@ -1,11 +1,11 @@
 package soc
 
-// Reference model of Peripherals: the LED, switch, display, UART, button, audio and VGA
-// registers, in plain Scala. Words are Longs holding unsigned 32-bit values.
+// Reference model of Peripherals: the LED, switch, display, UART, button, audio, VGA and
+// keyboard registers, in plain Scala. Words are Longs holding unsigned 32-bit values.
 //
-// The UART and the audio output behind the registers are not modelled here: each cycle the caller
-// says what their streams show (UartView, audioFree), and the model says what the registers do with
-// them (uartTx, uartRxReady, audioSample). The same goes for the VGA text memory (vgaTextWrite), which
+// The UART, the audio output and the keyboard behind the registers are not modelled here: each cycle the
+// caller says what their streams show (UartView, audioFree, key), and the model says what the registers do
+// with them (uartTx, uartRxReady, audioSample, keyReady). The same goes for the VGA text memory (vgaTextWrite), which
 // VgaTextModel models.
 class PeripheralsModel {
   import Peripherals._
@@ -19,9 +19,16 @@ class PeripheralsModel {
   def hit(addr: Long): Boolean = all.exists(isWord(addr, _))
 
   // Word read at byte address addr, with the switches at sw, the buttons at btn, the UART streams
-  // as `uart` shows them and room for audioFree samples in the audio FIFO; 0 if addr is none of the
-  // registers.
-  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle, audioFree: Int = 0): Long =
+  // as `uart` shows them, room for audioFree samples in the audio FIFO and `key` waiting from the keyboard;
+  // 0 if addr is none of the registers.
+  def read(
+      addr: Long,
+      sw: Int,
+      btn: Int,
+      uart: UartView = UartView.idle,
+      audioFree: Int = 0,
+      key: Option[Int] = None
+  ): Long =
     if (isWord(addr, ledAddr)) led
     else if (isWord(addr, swAddr)) sw & 0xffL
     else if (isWord(addr, segAddr)) seg
@@ -30,6 +37,7 @@ class PeripheralsModel {
     else if (isWord(addr, btnAddr)) btn & 0x1fL
     else if (isWord(addr, audioFreeAddr)) audioFree.toLong
     else if (isWord(addr, vgaScrollAddr)) vgaScroll.toLong
+    else if (isWord(addr, keyboardAddr)) key.fold(0L)(b => 0x100L | b)
     else 0
 
   // Store at the clock edge, byte i written when bit i of mask is set; ignored elsewhere.
@@ -45,6 +53,9 @@ class PeripheralsModel {
 
   // Whether a cycle takes the waiting received byte (uartRx.ready): a load of the UART data register.
   def uartRxReady(addr: Long, read: Boolean): Boolean = read && isWord(addr, uartDataAddr)
+
+  // Whether a cycle takes the waiting byte from the keyboard (keys.ready): a load of the keyboard register.
+  def keyReady(addr: Long, read: Boolean): Boolean = read && isWord(addr, keyboardAddr)
 
   // The sample a cycle offers to the audio FIFO (audio.valid and audio.payload): a store to the audio
   // data register with byte 0 enabled. Whether it is taken depends on the room in the FIFO.

@@ -17,6 +17,7 @@ import scala.util.Random
 //   - the button register reads the buttons and ignores stores
 //   - the audio registers work on the stream to the audio output (see AudioStreams)
 //   - the VGA scroll register and the stores to the VGA text memory reach the display (see VgaStreams)
+//   - the keyboard register works on the stream from the keyboard port (see KeyStreams)
 // Runs once with the default sizes and once with other sizes, to check the size parameters.
 object UnifiedMemoryMapSim extends App {
   import UnifiedMemoryMap._
@@ -70,6 +71,7 @@ object UnifiedMemoryMapSim extends App {
       dut.io.uartRx.payload #= 0
       dut.io.uartTx.ready #= true
       dut.io.audioFree #= AudioStreams.depth
+      KeyStreams.drive(dut.io, None)
       cd.forkStimulus(period = 10)
       cd.waitSampling() // returns once the reset is over
 
@@ -84,7 +86,8 @@ object UnifiedMemoryMapSim extends App {
           data: Long = 0,
           mask: Int = 0,
           uart: UartView = UartView.idle,
-          audioFree: Int = AudioStreams.depth
+          audioFree: Int = AudioStreams.depth,
+          key: Option[Int] = None
       ): (Long, Long) = {
         dut.io.ibus.pc #= pc
         dut.io.dbus.addr #= addr
@@ -98,12 +101,13 @@ object UnifiedMemoryMapSim extends App {
         dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // don't-care when not valid
         dut.io.uartTx.ready #= uart.txReady
         dut.io.audioFree #= audioFree
+        KeyStreams.drive(dut.io, key)
         sleep(1)
         val inst = dut.io.ibus.inst.toLong
         val expectedInst = model.fetch(pc)
         assert(inst == expectedInst, f"$where: fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
         val rdata = dut.io.dbus.rdata.toLong
-        val expectedData = model.read(addr, sw, btn, uart, audioFree)
+        val expectedData = model.read(addr, sw, btn, uart, audioFree, key)
         assert(
           rdata == expectedData,
           f"$where: read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x"
@@ -113,6 +117,7 @@ object UnifiedMemoryMapSim extends App {
         UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         AudioStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         VgaStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
+        KeyStreams.check(dut.io, model.peripherals, addr, write, f"$where: at 0x$addr%08x")
         cd.waitSampling()
         if (write) model.write(addr, data, mask)
         (inst, rdata)
@@ -181,7 +186,7 @@ object UnifiedMemoryMapSim extends App {
       write(segAddr, 0xb11924e1L)
       write(vgaScrollAddr, 0x13)
       for (a <- Peripherals.all) {
-        val (fetched, loaded) = cycle(a, a, uart = UartView(rx = Some(0x42)))
+        val (fetched, loaded) = cycle(a, a, uart = UartView(rx = Some(0x42)), key = Some(0x1c))
         assert(fetched == 0, f"$where: a fetch at the peripheral register 0x$a%08x read 0x$fetched%08x")
         if (a != audioDataAddr) // write only: it always reads 0
           assert(loaded != 0, f"$where: the peripheral register 0x$a%08x reads 0 on dbus")
@@ -199,6 +204,7 @@ object UnifiedMemoryMapSim extends App {
       UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart)._2)
       AudioStreams.directed((addr, write, data, mask, free) => cycle(0, addr, write, data, mask, audioFree = free)._2)
       VgaStreams.directed((addr, write, data, mask) => cycle(0, addr, write, data, mask)._2)
+      KeyStreams.directed((addr, write, data, mask, key) => cycle(0, addr, write, data, mask, key = key)._2)
       assert(same(vgaTextBase) == 0, s"$where: the VGA text memory does not read 0")
 
       // 5. Unmapped addresses read 0 on both buses and ignore stores.
@@ -211,7 +217,7 @@ object UnifiedMemoryMapSim extends App {
         0x80000000L,
         0xfffff7fcL,
         0xffff2000L,
-        0xfffff824L,
+        0xfffff828L,
         0xfffffffcL
       )
       for (a <- unmapped) {
@@ -240,7 +246,8 @@ object UnifiedMemoryMapSim extends App {
           data = simRandom.nextLong() & 0xffffffffL,
           mask = simRandom.nextInt(16),
           uart = UartStreams.randomView(),
-          audioFree = AudioStreams.randomFree()
+          audioFree = AudioStreams.randomFree(),
+          key = KeyStreams.randomKey()
         )
       }
 

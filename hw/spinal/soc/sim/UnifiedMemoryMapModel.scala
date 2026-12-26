@@ -36,8 +36,15 @@ class UnifiedMemoryMapModel(
 
   // A load at addr, with the inputs of the peripheral registers as PeripheralsModel.read describes
   // them: the memories, and the peripheral registers too.
-  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle, audioFree: Int = 0): Long =
-    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw, btn, uart, audioFree)
+  def read(
+      addr: Long,
+      sw: Int,
+      btn: Int,
+      uart: UartView = UartView.idle,
+      audioFree: Int = 0,
+      key: Option[Int] = None
+  ): Long =
+    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw, btn, uart, audioFree, key)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   // The boot ROM and unmapped addresses ignore it.

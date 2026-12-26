@@ -28,9 +28,11 @@ import scala.collection.mutable
 //      pins. First the colour bars and the character table, then what the PC types over the serial
 //      port, until the screen has scrolled. The pictures are saved as vga*.png in
 //      simWorkspace/BoardTop/ (simWorkspace/parts_unified/BoardTop/ when only that part runs).
+//   9. sw/c/keyboard.c, likewise: a simulated keyboard types on the PS/2 pins every character, then the
+//      modifier keys and the keys without a character; the screen must show them. Saved as keyboard.png.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
-// 1 to 6 on that core (6b goes with rv32i), "unified" for 7 and 8. No arguments: everything.
+// 1 to 6 on that core (6b goes with rv32i), "unified" for 7 to 9. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
@@ -134,6 +136,7 @@ object BoardTopSim extends App {
     dut.io.sw #= 0
     dut.io.btn #= 0
     dut.io.uart.rxd #= true
+    Ps2Keyboard.idle(dut.io.ps2)
     cd.forkStimulus(period = period)
     for (n <- Seq(1, 2, 10, 20, 47, 255, 0, 3)) {
       dut.io.sw #= n
@@ -168,6 +171,7 @@ object BoardTopSim extends App {
     dut.io.sw #= 0
     dut.io.btn #= 0
     dut.io.uart.rxd #= true
+    Ps2Keyboard.idle(dut.io.ps2)
     cd.forkStimulus(period = period)
 
     // A song longer than the FIFO, no two samples alike in a row (each must show as its own pulse
@@ -206,24 +210,31 @@ object BoardTopSim extends App {
     println(s"$what: ${song.size} samples played in order, $seenRequests requests of 64")
   }
 
+  // The next frame on the monitor, also saved as <name>.png.
+  def takePicture(monitor: VgaMonitor, name: String, what: String): Array[Int] = {
+    val picture = monitor.frame(s"$what, $name")
+    VgaMonitor.save(picture, new File(s"$workspace/BoardTop/$name.png"))
+    picture
+  }
+
+  // Compares screen lines from line `first` on; the message shows the first wrong one.
+  def checkText(picture: Array[Int], first: Int, expected: Seq[String], what: String): Unit =
+    for ((line, i) <- VgaMonitor.text(picture).slice(first, first + expected.size).zip(expected).zipWithIndex)
+      assert(line._1 == line._2, s"$what: line ${first + i} reads \"${line._1}\", expected \"${line._2}\"")
+
   // vga.c: the screen it draws, then a terminal.
   def checkVga(dut: BoardTop, what: String): Unit = {
     val cd = ClockDomain(dut.io.clk)
     dut.io.sw #= 0
     dut.io.btn #= 0
     dut.io.uart.rxd #= true
+    Ps2Keyboard.idle(dut.io.ps2)
     cd.forkStimulus(period = period)
 
     val monitor = new VgaMonitor(dut.io.vga, cd)
-    def screen(name: String): Array[Int] = {
-      val picture = monitor.frame(s"$what, $name")
-      VgaMonitor.save(picture, new File(s"$workspace/BoardTop/$name.png"))
-      picture
-    }
-    // Compares screen lines; the message shows the first wrong one.
+    def screen(name: String) = takePicture(monitor, name, what)
     def checkLines(picture: Array[Int], first: Int, expected: Seq[String], name: String): Unit =
-      for ((line, i) <- VgaMonitor.text(picture).slice(first, first + expected.size).zip(expected).zipWithIndex)
-        assert(line._1 == line._2, s"$what, $name: line ${first + i} reads \"${line._1}\", expected \"${line._2}\"")
+      checkText(picture, first, expected, s"$what, $name")
 
     // The program needs less than one frame (420000 cycles) to draw the screen.
     cd.waitSampling(400000)
@@ -280,6 +291,78 @@ object BoardTopSim extends App {
     println(s"$what: colour bars, character table and ${typed.size} typed lines read off the VGA pins")
   }
 
+  // keyboard.c: types on the PS/2 pins and reads the screen.
+  def checkKeyboard(dut: BoardTop, what: String): Unit = {
+    import Ps2Keyboard._
+    val cd = ClockDomain(dut.io.clk)
+    dut.io.sw #= 0
+    dut.io.btn #= 0
+    dut.io.uart.rxd #= true
+    idle(dut.io.ps2)
+    cd.forkStimulus(period = period)
+    val monitor = new VgaMonitor(dut.io.vga, cd)
+
+    // A keyboard much faster than a real one (120 cycles per bit instead of 1500 to 2500).
+    def send(bytes: Seq[Int]): Unit = for (b <- bytes) {
+      Ps2Keyboard.send(dut.io.ps2, b, bitTime = 120L * period)
+      cd.waitSampling(1500)
+    }
+    cd.waitSampling(100000) // the program draws its first lines
+
+    // Every key with a character, without and with Shift (once with the left one, once with the right one).
+    val ascii = (' ' to '~').mkString
+    send(typing(ascii.take(60) + "\n"))
+    send(typing(ascii.drop(60) + "\n", shift = rightShift))
+    // Backspace.
+    send(typing("lz\bs\n"))
+    // Caps Lock turns the letters round, and Shift turns them back; holding it (it repeats) switches once.
+    send(press(capsLock) ++ press(capsLock) ++ press(capsLock) ++ release(capsLock))
+    send(typing("caps LOCK 1!"))
+    send(tap(capsLock) ++ typing(" off\n"))
+    // A held key repeats. With two Shift keys held, letting go of one leaves the other.
+    send(press(0x1c) ++ press(0x1c) ++ press(0x1c) ++ release(0x1c))
+    send(press(leftShift) ++ press(rightShift) ++ release(leftShift) ++ tap(0x1c) ++ release(rightShift) ++ tap(0x1c))
+    send(typing("\n"))
+    // Ctrl, left and right. A frame that breaks a scan code is dropped and does no harm.
+    send(press(leftCtrl) ++ tap(0x21) ++ release(leftCtrl))
+    send(press(rightCtrl) ++ tap(0x1c) ++ release(rightCtrl))
+    Ps2Keyboard.send(dut.io.ps2, 0x1c, bitTime = 120L * period, parityError = true)
+    send(typing("c\n"))
+    // The keys with a name, F1 to F12, and Esc.
+    send(Seq(0x63, 0x60, 0x61, 0x6a, 0x6e, 0x65, 0x6f, 0x6d, 0x67, 0x64).flatMap(tap) ++ typing("\n"))
+    val function = Seq(0x07, 0x0f, 0x17, 0x1f, 0x27, 0x2f, 0x37, 0x3f, 0x47, 0x4f, 0x56, 0x5e)
+    send(function.flatMap(tap) ++ tap(0x08) ++ typing("\n"))
+    // The number pad with its Enter, and keys that give nothing: Alt, Num Lock, and the 0xAA of a keyboard
+    // that starts.
+    val pad = Seq(0x70, 0x69, 0x72, 0x7a, 0x6b, 0x73, 0x74, 0x6c, 0x75, 0x7d, 0x71, 0x7c, 0x84, 0x7e, 0x77)
+    send(pad.flatMap(tap) ++ tap(0x19) ++ tap(0x39) ++ tap(0x76) ++ Seq(0xaa) ++ tap(0x79))
+    send(typing("ls"))
+    cd.waitSampling(3000)
+
+    val expected = Seq(
+      " Baiyulan miniCPU: keyboard",
+      "",
+      "Plug a USB keyboard into J4 and type.",
+      "> " + ascii.take(60),
+      "> " + ascii.drop(60),
+      "> ls",
+      "> CAPS lock 1! off",
+      "> aaaAa",
+      "> ^C^Ac",
+      "> <Up><Down><Left><Right><Home><End><Page Up><Page Down><Insert><Delete>",
+      "> " + (1 to 12).map(i => s"<F$i>").mkString + "^[",
+      "> 0123456789.+-*/",
+      "> ls"
+    )
+    val picture = takePicture(monitor, "keyboard", what)
+    checkText(picture, 0, expected ++ Seq.fill(30 - expected.size)(""), what)
+    // The last four bytes: the end of "l", all of "s".
+    assert(look(dut, cd) == Seen(leds = 's', value = 0x4b1bf01bL, dots = 0), s"$what: the board shows ${look(dut, cd)}")
+    println(
+      s"$what: every character, the modifier keys and the named keys typed on the PS/2 pins and read off the VGA pins"
+    )
+  }
+
   for (kind <- CoreKind.all if parts.contains(kind.name)) {
     // 1. Fibonacci.
     compile("programs/fib", kind).doSim(seed = 42) { dut =>
@@ -293,6 +376,7 @@ object BoardTopSim extends App {
       dut.io.sw #= 0xff
       dut.io.btn #= 0
       dut.io.uart.rxd #= true
+      Ps2Keyboard.idle(dut.io.ps2)
       cd.forkStimulus(period = period)
       val expected = Seen(leds = 0x5555, value = 0xffffaaaaL, dots = 0x01)
       val cycles = waitFor(dut, cd, expected, s"${kind.name} core, led_halt")
@@ -306,6 +390,7 @@ object BoardTopSim extends App {
       dut.io.sw #= 0
       dut.io.btn #= 0
       dut.io.uart.rxd #= true // the line idles high
+      Ps2Keyboard.idle(dut.io.ps2)
       cd.forkStimulus(period = period)
       val echoed = mutable.Queue[Int]()
       UartSerial.monitor(dut.io.uart.txd, bitTime, echoed, s"${kind.name} core, echo, uart_txd")
@@ -334,6 +419,7 @@ object BoardTopSim extends App {
       dut.io.sw #= 0xff
       dut.io.btn #= 0
       dut.io.uart.rxd #= true
+      Ps2Keyboard.idle(dut.io.ps2)
       cd.forkStimulus(period = period)
       for (v <- (1 until 32) :+ 0) {
         dut.io.btn #= v
@@ -350,6 +436,7 @@ object BoardTopSim extends App {
       dut.io.sw #= step
       dut.io.btn #= 0
       dut.io.uart.rxd #= true
+      Ps2Keyboard.idle(dut.io.ps2)
       cd.forkStimulus(period = period)
 
       val samples = 40
@@ -390,6 +477,12 @@ object BoardTopSim extends App {
   if (parts.contains("unified")) compile("c/vga", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkVga(dut, s"unified layout, ${kind.name} core, vga")
     println(s"BoardTopSim vga passed in the unified layout on the ${kind.name} core")
+  }
+
+  // 9. The keyboard.
+  if (parts.contains("unified")) compile("c/keyboard", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkKeyboard(dut, s"unified layout, ${kind.name} core, keyboard")
+    println(s"BoardTopSim keyboard passed in the unified layout on the ${kind.name} core")
   }
 
   println("BoardTopSim passed")

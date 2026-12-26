@@ -4,6 +4,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -20,8 +21,11 @@
 
 #define VGA_SCROLL   BOARD_REG(0xFFFFF820u) // the text memory row at the top of the screen, 0 to 31
 
+#define KEYBOARD     BOARD_REG(0xFFFFF824u) // read only: take a byte the keyboard sent, or 0 if none
+
 #define UART_RX_VALID (1u << 0)
 #define UART_TX_READY (1u << 1)
+#define KEYBOARD_VALID (1u << 8) // the low 8 bits hold a byte (which may be 0)
 
 // Sends one byte, waiting until the UART can take it.
 void uart_putc(char c);
@@ -54,5 +58,21 @@ void vga_color(enum vga_color fg, enum vga_color bg);
 // Prints one character. '\n' starts a new line, '\r' goes back to the start of the line, '\b' goes
 // back one character and erases it (not beyond the start of the line).
 void vga_putc(char c);
+
+// The keyboard (keyboard.c), US layout. Keys that make a character give that character: Enter '\n',
+// Backspace '\b', Tab '\t', Esc 0x1B, Ctrl+A to Ctrl+Z 1 to 26. Shift and Caps Lock work. These keys have
+// no character and give a number above 255; the rest (Alt, Num Lock, ...) give nothing.
+enum key {
+  KEY_UP = 256, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN,
+  KEY_INSERT, KEY_DELETE,
+  KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12
+};
+// The next key typed, or -1 if there is none yet. A key that is held repeats.
+int kbd_poll(void);
+// Waits for the next key.
+int kbd_getc(void);
+// For programs that read KEYBOARD themselves: takes one byte from it and returns the key that it
+// completes, or -1. (kbd_poll does this with every byte that has arrived.)
+int kbd_decode(uint8_t code);
 
 #endif

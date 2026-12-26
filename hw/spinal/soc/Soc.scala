@@ -36,6 +36,7 @@ case class Soc(
     val uart = master(Uart())
     val audioPwm = out Bool ()
     val vga = master(VgaPins())
+    val ps2 = slave(Ps2Pins())
   }
 
   val core = coreKind.build()
@@ -66,6 +67,10 @@ case class Soc(
   vga.io.write << memoryMap.io.vgaText
   vga.io.scroll := memoryMap.io.vgaScroll
   io.vga <> vga.io.vga
+
+  val keyboard = Ps2Port()
+  keyboard.io.ps2 <> io.ps2
+  keyboard.io.keys >> memoryMap.io.keys
 
   val halted = Reg(Bool()) init False
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {

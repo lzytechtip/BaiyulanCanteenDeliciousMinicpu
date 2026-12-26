@@ -20,8 +20,15 @@ class MemoryMapModel(program: Seq[BigInt]) {
 
   // Word read from the data space at byte address addr, with the inputs of the peripheral registers
   // as PeripheralsModel.read describes them.
-  def read(addr: Long, sw: Int, btn: Int, uart: UartView = UartView.idle, audioFree: Int = 0): Long =
-    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw, btn, uart, audioFree)
+  def read(
+      addr: Long,
+      sw: Int,
+      btn: Int,
+      uart: UartView = UartView.idle,
+      audioFree: Int = 0,
+      key: Option[Int] = None
+  ): Long =
+    if (inLowMemory(addr)) dmem(wordIndex(addr)) else peripherals.read(addr, sw, btn, uart, audioFree, key)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   def write(addr: Long, data: Long, mask: Int): Unit =

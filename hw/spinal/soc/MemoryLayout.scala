@@ -5,9 +5,9 @@ import spinal.core._
 import spinal.lib._
 
 // The ports every memory map has: the slave side of the core's two buses, plus the board I/O of
-// the peripheral registers, the byte streams to the UART, the sample stream to the audio output, and
-// the text memory's write port and the scroll position for the VGA display (see Peripherals). Soc
-// connects whichever memory map the layout builds.
+// the peripheral registers, the byte streams to the UART, the sample stream to the audio output, the
+// text memory's write port and the scroll position for the VGA display, and the byte stream from the
+// keyboard (see Peripherals). Soc connects whichever memory map the layout builds.
 case class MemoryMapIo() extends Bundle {
   val ibus = slave(IBus())
   val dbus = slave(DBus())
@@ -21,6 +21,7 @@ case class MemoryMapIo() extends Bundle {
   val audioFree = in UInt (AudioPwm.freeBits bits)
   val vgaText = master(Flow(VgaTextWrite()))
   val vgaScroll = out UInt (VgaText.rowBits bits)
+  val keys = slave(Stream(Bits(8 bits)))
 }
 
 trait MemoryPorts { self: Component =>

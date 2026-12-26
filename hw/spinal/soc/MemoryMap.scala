@@ -12,7 +12,8 @@ import spinal.lib._
 //   data space (dbus)
 //     0x0000_0000-0x0000_0FFF  DMEM, 1024 words, all zero at start
 //     0xFFFF_0000-0xFFFF_1FFF  VGA text memory, write only (see Peripherals and VgaText)
-//     0xFFFF_F800-0xFFFF_F820  LED, switch, display, UART, button, audio and VGA registers (see Peripherals)
+//     0xFFFF_F800-0xFFFF_F824  LED, switch, display, UART, button, audio, VGA and keyboard registers
+//                              (see Peripherals)
 //   Anything else reads as 0, and stores to it are ignored.
 //
 // Reads are combinational (the data comes back in the same cycle), stores take effect at the next
@@ -54,7 +55,7 @@ case class MemoryMap(program: Seq[BigInt]) extends Component with MemoryPorts {
   )
 
   val peripherals =
-    new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree, io.vgaText)
+    new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree, io.vgaText, io.keys)
 
   io.dbus.rdata := peripherals.rdata
   when(hitDmem) { io.dbus.rdata := dmem.readAsync(wordIndex(addr), writeFirst) }

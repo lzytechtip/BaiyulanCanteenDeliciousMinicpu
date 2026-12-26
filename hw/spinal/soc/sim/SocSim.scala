@@ -41,6 +41,7 @@ object SocSim extends App {
         dut.io.sw #= 0
         dut.io.btn #= 0
         dut.io.uart.rxd #= true // serial line idle
+        Ps2Keyboard.idle(dut.io.ps2)
         cd.forkStimulus(period = 10)
         cd.waitSampling()
 
@@ -203,6 +204,7 @@ object SocSim extends App {
         soc.memoryMap.io.uartTx.simPublic()
         soc.memoryMap.io.uartRx.simPublic()
         soc.memoryMap.io.audioFree.simPublic()
+        soc.memoryMap.io.keys.simPublic()
         soc
       }
       .doSim(seed = 42) { dut =>
@@ -216,6 +218,7 @@ object SocSim extends App {
         dut.io.sw #= sw
         dut.io.btn #= btn
         dut.io.uart.rxd #= true // serial line idle
+        Ps2Keyboard.idle(dut.io.ps2)
         cd.forkStimulus(period = 10)
         cd.waitSampling()
 
@@ -234,8 +237,8 @@ object SocSim extends App {
           if (core.ibus.inst.toLong != model.fetch(pc))
             fail(s"fetch at ${hex(pc)}: got ${hex(core.ibus.inst.toLong)}, expected ${hex(model.fetch(pc))}")
 
-          // The UART and audio registers read what the UART's byte streams and the audio FIFO
-          // show this cycle.
+          // The UART, audio and keyboard registers read what the UART's byte streams, the audio FIFO
+          // and the keyboard's byte stream show this cycle.
           val streams = dut.memoryMap.io
           val uart = UartView(
             rx = if (streams.uartRx.valid.toBoolean) Some(streams.uartRx.payload.toInt) else None,
@@ -244,7 +247,8 @@ object SocSim extends App {
           if (streams.uartTx.valid.toBoolean && streams.uartTx.ready.toBoolean)
             sent += streams.uartTx.payload.toInt.toChar
           val addr = core.dbus.addr.toLong
-          val expectedLoad = model.read(addr, sw, btn, uart, streams.audioFree.toInt)
+          val key = if (streams.keys.valid.toBoolean) Some(streams.keys.payload.toInt) else None
+          val expectedLoad = model.read(addr, sw, btn, uart, streams.audioFree.toInt, key)
           if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != expectedLoad)
             fail(s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(expectedLoad)}")
 

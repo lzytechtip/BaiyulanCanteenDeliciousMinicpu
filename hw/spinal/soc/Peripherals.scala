@@ -21,6 +21,8 @@ import spinal.lib._
 //   0xFFFF_F81C  audio free: read only, how many more samples the audio FIFO can take (0 = full).
 //   0xFFFF_F820  VGA scroll: the low 5 bits are the row of the VGA text memory shown at the top of
 //                the screen; reads back those 5 bits. See VgaText.
+//   0xFFFF_F824  keyboard: read only. A load takes the oldest byte received from the keyboard: the byte
+//                in the low 8 bits, bit 8 = 1. Reads 0 when there is none. See Ps2Port.
 //
 // and one memory, 8 KB:
 //
@@ -31,9 +33,8 @@ import spinal.lib._
 // (sb, sh) work too. `rdata` is what a load at dbus.addr reads from these registers: 0 when the
 // address is none of them, so the memory map can let its memories override it.
 //
-// The UART, the audio output and the VGA display (UartPort, AudioPwm and VgaText, in Soc) are outside
-// the memory map. The
-// registers reach the UART through two byte streams:
+// The UART, the audio output, the VGA display and the keyboard port (UartPort, AudioPwm, VgaText and
+// Ps2Port, in Soc) are outside the memory map. The registers reach the UART through two byte streams:
 //   uartTx  out: a store to the data register with byte 0 enabled offers wdata(7:0). It is sent
 //           if txReady; otherwise it is lost. So a program checks txReady first.
 //   uartRx  in:  a load (dbus.read) of the data register takes the waiting byte. Reading it when
@@ -46,6 +47,8 @@ import spinal.lib._
 //   audioFree  in:  read through the audio free register.
 // and the VGA display through the write port of its text memory and the scroll register:
 //   vgaText    out: a store to the text memory, with its byte mask. Always taken.
+// and the keyboard port through one byte stream:
+//   keys       in:  a load (dbus.read) of the keyboard register takes the waiting byte, as with uartRx.
 class Peripherals(
     dbus: DBus,
     sw: Bits,
@@ -54,7 +57,8 @@ class Peripherals(
     uartRx: Stream[Bits],
     audio: Stream[Bits],
     audioFree: UInt,
-    vgaText: Flow[VgaTextWrite]
+    vgaText: Flow[VgaTextWrite],
+    keys: Stream[Bits]
 ) extends Area {
   import Peripherals._
 
@@ -67,6 +71,7 @@ class Peripherals(
   val hitAudioData = isWord(dbus.addr, audioDataAddr)
   val hitAudioFree = isWord(dbus.addr, audioFreeAddr)
   val hitVgaScroll = isWord(dbus.addr, vgaScrollAddr)
+  val hitKeyboard = isWord(dbus.addr, keyboardAddr)
   private val vgaTextBits = log2Up(VgaText.textBytes)
   val hitVgaText = dbus.addr(31 downto vgaTextBits) === U(vgaTextBase >> vgaTextBits, (32 - vgaTextBits) bits)
 
@@ -98,6 +103,8 @@ class Peripherals(
   vgaText.data := dbus.wdata
   vgaText.mask := dbus.wmask
 
+  keys.ready := dbus.read && hitKeyboard
+
   val uartStatus = B(0, 30 bits) ## uartTx.ready ## uartRx.valid
 
   val rdata = Bits(32 bits)
@@ -110,6 +117,7 @@ class Peripherals(
   when(hitBtn) { rdata := btn.resized }
   when(hitAudioFree) { rdata := audioFree.asBits.resized }
   when(hitVgaScroll) { rdata := vgaScroll.asBits.resized }
+  when(hitKeyboard && keys.valid) { rdata := (True ## keys.payload).resized } // True is bit keyValidBit
 }
 
 object Peripherals {
@@ -122,6 +130,7 @@ object Peripherals {
   val audioDataAddr = 0xfffff818L
   val audioFreeAddr = 0xfffff81cL
   val vgaScrollAddr = 0xfffff820L
+  val keyboardAddr = 0xfffff824L
 
   // The VGA text memory, VgaText.textBytes long.
   val vgaTextBase = 0xffff0000L
@@ -129,6 +138,8 @@ object Peripherals {
   // Bits of the UART status register.
   val rxValidBit = 0
   val txReadyBit = 1
+  // Bit of the keyboard register: the low 8 bits hold a received byte.
+  val keyValidBit = 8
 
   // The registers (without the text memory).
   val all: Seq[Long] = Seq(
@@ -140,7 +151,8 @@ object Peripherals {
     btnAddr,
     audioDataAddr,
     audioFreeAddr,
-    vgaScrollAddr
+    vgaScrollAddr,
+    keyboardAddr
   )
 
   // Whether addr is in the aligned word at `base`.

@@ -26,6 +26,8 @@ import spinal.lib.com.uart.Uart
 //   audio_sd   the audio amplifier's enable: always 1, so the amplifier is on
 //   vga_hs, vga_vs, vga_r/g/b[3:0]  the VGA connector: 640 x 480 at 60 Hz, 80 x 30 characters
 //             <- the text memory at 0xFFFF_0000 and the scroll register at 0xFFFF_F820 (see VgaText)
+//   ps2_clk, ps2_data  a USB keyboard in J4, translated to PS/2 by the board's PIC24
+//             -> the keyboard register at 0xFFFF_F824 (see Ps2Port)
 //
 // Clock: with the single-cycle core one cycle has to fit a whole instruction (fetch, register
 // read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
@@ -82,6 +84,7 @@ case class BoardTop(
     val audio_pwm = out Bool ()
     val audio_sd = out Bool ()
     val vga = master(VgaPins())
+    val ps2 = slave(Ps2Pins())
   }
   noIoPrefix()
 
@@ -140,6 +143,8 @@ case class BoardTop(
     io.audio_pwm := soc.io.audioPwm
     io.audio_sd := True
     io.vga <> soc.io.vga
+    // Asynchronous as well, and synchronized in Ps2Port.
+    io.ps2 <> soc.io.ps2
 
     val display = SevenSegment(scanBits)
     display.io.value := soc.io.seg

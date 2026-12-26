@@ -11,7 +11,7 @@
 #                                 with .rodata, .data and .bss
 #             c/                  C programs, linked like unified/ with the C runtime in crt/
 #                                 (startup code, serial port as stdin/stdout,
-#                                 VGA screen as a terminal) and picolibc
+#                                 VGA screen as a terminal, keyboard) and picolibc
 #
 # For each <dir>/<name>.S (or c/<name>.c) the outputs go to build/<dir>/:
 #   <name>.elf    the linked program
@@ -46,7 +46,7 @@ UNIFIED_LDFLAGS := -nostdlib -nostartfiles -Wl,--no-warn-rwx-segments
 C_CFLAGS  := -march=rv32i -mabi=ilp32 -Os -g -Wall -Wextra -ffunction-sections -fdata-sections -Icrt
 C_LDFLAGS := -nostartfiles -Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,-T,link-unified.ld \
              -Wl,--defsym=vfprintf=__i_vfprintf -Wl,--defsym=vfscanf=__i_vfscanf
-CRT       := crt/crt0.S crt/board.c crt/vga.c
+CRT       := crt/crt0.S crt/board.c crt/vga.c crt/keyboard.c
 
 SRCS := $(wildcard tests/*.S programs/*.S boot/*.S unified/*.S)
 CSRCS := $(wildcard c/*.c)
