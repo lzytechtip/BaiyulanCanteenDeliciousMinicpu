@@ -16,8 +16,12 @@ import spinal.lib.com.uart._
 // clock cycles, so one bit takes (clockDivider + 1) * samplesPerBit cycles. Use
 // UartPort.clockDivider to get it from the clock frequency and the baud rate.
 //
-// UartCtrl stops sending while rxd is held low for more than about 13 bits (a "break"), so rxd
-// must idle high, as it does when the USB-UART chip is connected.
+//   lineBreak  high while the other end sends a break: rxd low for more than 13 bits, which no byte does
+//         (0x00 holds it low for 9). The first bits of a break look like bytes: up to two bytes of
+//         rubbish go into the RX FIFO.
+//
+// While lineBreak is high, bytes from tx are thrown away. So rxd must idle high, as it does when the
+// USB-UART chip is connected.
 case class UartPort(clockDivider: Int, fifoDepth: Int = UartPort.defaultFifoDepth) extends Component {
   require(clockDivider >= 0, s"clockDivider = $clockDivider must not be negative")
   require(fifoDepth >= 1, s"fifoDepth = $fifoDepth must be at least 1")
@@ -26,6 +30,7 @@ case class UartPort(clockDivider: Int, fifoDepth: Int = UartPort.defaultFifoDept
     val tx = slave(Stream(Bits(8 bits)))
     val rx = master(Stream(Bits(8 bits)))
     val uart = master(Uart())
+    val lineBreak = out Bool ()
   }
 
   val ctrl = new UartCtrl(UartPort.generics)
@@ -35,6 +40,7 @@ case class UartPort(clockDivider: Int, fifoDepth: Int = UartPort.defaultFifoDept
   ctrl.io.config.frame.stop := UartStopType.ONE
   ctrl.io.writeBreak := False
   ctrl.io.uart <> io.uart
+  io.lineBreak := ctrl.io.readBreak
 
   io.tx.queue(fifoDepth) >> ctrl.io.write
   // ctrl.io.read does not wait for ready: each byte is valid for one cycle only. The FIFO takes it

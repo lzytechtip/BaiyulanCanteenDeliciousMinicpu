@@ -5,14 +5,17 @@
  * loaded from, but stores to it are ignored: code and constants (.rodata) are fine, writable data
  * (.data, .bss) is not.
  *
- * _ram_start is where the program image in RAM begins (UnifiedMemoryMap.ramBase).
- * Keep __rom_size equal to UnifiedMemoryMap's romBytes.
+ * _ram_start is where the program image in RAM begins (UnifiedMemoryMap.ramBase), _ram_end the first
+ * address after the RAM. Keep __rom_size and __ram_size equal to UnifiedMemoryMap's romBytes and
+ * ramBytes.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 __rom_size = 1K;
+__ram_size = 16K;
 _ram_start = 0x00010000;
+_ram_end = _ram_start + __ram_size;
 
 SECTIONS
 {

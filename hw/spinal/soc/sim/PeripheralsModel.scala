@@ -71,10 +71,14 @@ class PeripheralsModel {
 }
 
 // What the UART's byte streams show the registers in one cycle: the received byte waiting to be
-// read (uartRx.valid and payload), and whether a byte to send would be taken (uartTx.ready).
-case class UartView(rx: Option[Int] = None, txReady: Boolean = true) {
+// read (uartRx.valid and payload), and whether a byte to send would be taken (uartTx.ready); and whether
+// a break has restarted the program.
+case class UartView(rx: Option[Int] = None, txReady: Boolean = true, restarted: Boolean = false) {
   import Peripherals._
-  def status: Long = (if (rx.isDefined) 1L << rxValidBit else 0L) | (if (txReady) 1L << txReadyBit else 0L)
+  def status: Long =
+    Seq(rx.isDefined -> rxValidBit, txReady -> txReadyBit, restarted -> restartedBit).collect { case (true, bit) =>
+      1L << bit
+    }.sum
 }
 
 object UartView {

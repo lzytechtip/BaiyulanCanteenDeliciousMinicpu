@@ -14,7 +14,7 @@
 #define SWITCHES     BOARD_REG(0xFFFFF804u) // read only: sw[7:0]
 #define DISPLAY      BOARD_REG(0xFFFFF808u) // write: shown in hex on the 8 digits
 #define UART_DATA    BOARD_REG(0xFFFFF80Cu) // write: send a byte; read: take a received byte
-#define UART_STATUS  BOARD_REG(0xFFFFF810u) // read only: UART_RX_VALID, UART_TX_READY
+#define UART_STATUS  BOARD_REG(0xFFFFF810u) // read only: UART_RX_VALID, UART_TX_READY, UART_RESTARTED
 #define BUTTONS      BOARD_REG(0xFFFFF814u) // read only: btn[4:0], 1 while held
 #define AUDIO_DATA   BOARD_REG(0xFFFFF818u) // write: one 8-bit sample into the audio FIFO
 #define AUDIO_FREE   BOARD_REG(0xFFFFF81Cu) // read only: room left in the audio FIFO
@@ -26,6 +26,7 @@
 
 #define UART_RX_VALID (1u << 0)
 #define UART_TX_READY (1u << 1)
+#define UART_RESTARTED (1u << 2) // the program was started by the bootloader, not by power-up
 #define KEYBOARD_VALID (1u << 8) // the low 8 bits hold a byte (which may be 0)
 
 // Sends one byte, waiting until the UART can take it.

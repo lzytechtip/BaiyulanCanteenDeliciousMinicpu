@@ -56,6 +56,7 @@ object MemoryMapSim extends App {
     dut.io.uartRx.valid #= false
     dut.io.uartRx.payload #= 0
     dut.io.uartTx.ready #= true
+    dut.io.restarted #= false
     dut.io.audioFree #= AudioStreams.depth
     KeyStreams.drive(dut.io, None)
     cd.forkStimulus(period = 10)
@@ -86,6 +87,7 @@ object MemoryMapSim extends App {
       dut.io.uartRx.valid #= uart.rx.isDefined
       dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // payload is don't-care when not valid
       dut.io.uartTx.ready #= uart.txReady
+      dut.io.restarted #= uart.restarted
       dut.io.audioFree #= audioFree
       val keyLine = simRandom.nextInt(1 << 27) | 1L // any value; never 0
       KeyStreams.drive(dut.io, key)

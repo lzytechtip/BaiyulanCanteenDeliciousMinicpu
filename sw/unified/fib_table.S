@@ -1,4 +1,4 @@
-# Unified layout, the default board program: reads n from the switches, shows n on the LEDs and
+# Unified layout: reads n from the switches, shows n on the LEDs and
 # fib(n) mod 2^32 on the display, forever (same behaviour as sw/programs/fib.S).
 #
 # It computes nothing at run time: fib(0..255) is a constant table in .rodata, which the

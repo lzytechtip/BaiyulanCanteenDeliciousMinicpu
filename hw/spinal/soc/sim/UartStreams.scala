@@ -28,7 +28,8 @@ object UartStreams {
   def randomView(): UartView =
     UartView(
       rx = if (simRandom.nextBoolean()) Some(simRandom.nextInt(256)) else None,
-      txReady = simRandom.nextBoolean()
+      txReady = simRandom.nextBoolean(),
+      restarted = simRandom.nextBoolean()
     )
 
   // Directed cases for the UART registers. cycle(addr, write, data, mask, uart) runs one checked
@@ -38,9 +39,9 @@ object UartStreams {
     def read(addr: Long, uart: UartView): Long = cycle(addr, false, 0, 0, uart)
     def write(addr: Long, data: Long, mask: Int, uart: UartView): Unit = { cycle(addr, true, data, mask, uart) }
 
-    // Status: all four combinations of rxValid and txReady. Reading it takes nothing.
-    for (rx <- Seq(None, Some(0x5a)); txReady <- Seq(false, true)) {
-      val uart = UartView(rx, txReady)
+    // Status: every combination of rxValid, txReady and restarted. Reading it takes nothing.
+    for (rx <- Seq(None, Some(0x5a)); txReady <- Seq(false, true); restarted <- Seq(false, true)) {
+      val uart = UartView(rx, txReady, restarted)
       assert(read(uartStatusAddr, uart) == uart.status, s"UART status with $uart")
     }
     // Data: a load returns the waiting byte (any value, 0 too) and takes it; with nothing waiting

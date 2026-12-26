@@ -5,7 +5,7 @@ import spinal.core._
 import spinal.lib._
 
 // The ports every memory map has: the slave side of the core's two buses, plus the board I/O of
-// the peripheral registers, the byte streams to the UART, the sample stream to the audio output, the
+// the peripheral registers, the byte streams to the UART and whether it restarted the program, the sample stream to the audio output, the
 // text memory's write port and the scroll position for the VGA display, and the byte stream from the
 // keyboard (see Peripherals). Soc connects whichever memory map the layout builds.
 case class MemoryMapIo() extends Bundle {
@@ -17,6 +17,7 @@ case class MemoryMapIo() extends Bundle {
   val seg = out Bits (32 bits)
   val uartTx = master(Stream(Bits(8 bits)))
   val uartRx = slave(Stream(Bits(8 bits)))
+  val restarted = in Bool ()
   val audio = master(Stream(Bits(8 bits)))
   val audioFree = in UInt (AudioPwm.freeBits bits)
   val vgaText = master(Flow(VgaTextWrite()))
@@ -54,7 +55,7 @@ object MemoryLayout {
       romBytes: Int = UnifiedMemoryMap.defaultRomBytes,
       ramBytes: Int = UnifiedMemoryMap.defaultRamBytes
   ) extends MemoryLayout("unified", "boot ROM at 0, program image in RAM at 0x0001_0000") {
-    def defaultProgram = "unified/fib_table"
+    def defaultProgram = "c/shell"
     def build(program: Seq[BigInt]) = UnifiedMemoryMap(boot, program, romBytes, ramBytes)
   }
 

@@ -9,7 +9,8 @@ import scala.collection.mutable
 // (UartSerial) and the registers that push and pop the byte streams. The reference is a plain
 // queue: bytes come out in the order they went in, none lost, none made up, except for the bytes
 // that the port is documented to drop (offered while tx.ready is low, received while the RX FIFO
-// is full).
+// is full). While bytes go over the line, whatever they are, lineBreak must stay low; a real break
+// must raise it, once, and afterwards both directions work again.
 //
 // A small clockDivider keeps it fast; the baud rate does not change the logic. The board's divider
 // is checked separately: UartPort.clockDivider must give 115200 baud within 1 % at 25 MHz.
@@ -37,6 +38,14 @@ object UartPortSim extends App {
 
     val sentOnLine = mutable.Queue[Int]() // what came out of txd, decoded
     UartSerial.monitor(dut.io.uart.txd, bitTime, sentOnLine, "txd")
+
+    var breaks = 0 // times lineBreak went high
+    var lineBreakBefore = false
+    cd.onSamplings {
+      val now = dut.io.lineBreak.toBoolean
+      if (now && !lineBreakBefore) breaks += 1
+      lineBreakBefore = now
+    }
 
     // Offers `byte` on tx for one cycle; returns whether it was taken.
     def offer(byte: Int): Boolean = {
@@ -131,6 +140,29 @@ object UartPortSim extends App {
     receivedQ ++= drain()
     assert(receivedQ == fromPc, s"received ${receivedQ.size} of ${fromPc.size} bytes, or out of order")
     assert(sentOnLine.toSeq == toPc, s"the line carried ${sentOnLine.size} of ${toPc.size} bytes, or out of order")
+
+    // 6. Zeros back to back are no break. A line that is low for 14 bits or more is one, until it goes high.
+    for (_ <- 0 until 10) UartSerial.send(dut.io.uart.rxd, 0x00, bitTime)
+    waitBits(1)
+    assert(drain() == Seq.fill(10)(0x00), "ten zero bytes not received")
+    assert(breaks == 0, s"lineBreak went high $breaks times without a break")
+    for ((bits, i) <- Seq(14, 15, 20, 40, 200).zipWithIndex) {
+      dut.io.uart.rxd #= false
+      waitBits(bits)
+      assert(dut.io.lineBreak.toBoolean, s"no lineBreak after $bits low bits")
+      dut.io.uart.rxd #= true
+      waitBits(1)
+      assert(!dut.io.lineBreak.toBoolean, "lineBreak still high after the break")
+      assert(breaks == i + 1, s"$breaks breaks seen, expected ${i + 1}")
+      waitBits(12)
+      val rubbish = drain()
+      assert(rubbish.size <= 2 && !rubbish.contains(0x55), s"a break of $bits bits left ${hex(rubbish)}")
+      sentOnLine.clear()
+      UartSerial.send(dut.io.uart.rxd, 0xa7, bitTime)
+      while (!offer(0x3c)) {}
+      waitBits(13)
+      assert(drain() == Seq(0xa7) && sentOnLine.toSeq == Seq(0x3c), s"no traffic after a break of $bits bits")
+    }
 
     println(s"UartPortSim passed: ${fromPc.size} bytes received and ${toPc.size} sent at random")
   }

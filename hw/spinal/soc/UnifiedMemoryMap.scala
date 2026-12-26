@@ -8,7 +8,8 @@ import spinal.lib._
 // Implements the second address map of README.md, section "地址表" (default sizes):
 //
 //   0x0000_0000-0x0000_03FF  boot ROM, 1 KiB: fetch and load; stores are ignored.
-//                            Holds the boot code (sw/boot/boot.S), which jumps to the RAM.
+//                            Holds the boot code (sw/boot/boot.S): it jumps to the RAM, or after a
+//                            break on the serial line loads a program from there into the RAM.
 //   0x0001_0000-0x0001_3FFF  RAM, 16 KiB: fetch, load and byte-masked store. Starts with the
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
@@ -85,6 +86,7 @@ case class UnifiedMemoryMap(
       io.btn,
       io.uartTx,
       io.uartRx,
+      io.restarted,
       io.audio,
       io.audioFree,
       io.vgaText,

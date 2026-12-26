@@ -33,15 +33,19 @@ import scala.collection.mutable
 //  10. sw/c/shell.c, likewise: types commands, right and wrong ones; checks the answers on the screen, the
 //      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
 //      and help. Saved as shell*.png.
+//  11. The bootloader, with the shell as the program in the bitstream: the PC sends a break and loads
+//      sw/c/hello.c (which halts), then sw/unified/fib_table.S, then the shell again, which must work as after
+//      power-up. The protocol itself, with everything that can go wrong, is checked in BootSim.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
 // 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit" and "shell_color"
-// (10, 10b, 10c) for 7 to 10. No arguments: everything.
+// (10, 10b, 10c) for 7 to 10, "boot" for 11. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
 object BoardTopSim extends App {
-  val partNames = CoreKind.all.map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color")
+  val partNames =
+    CoreKind.all.map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color", "boot")
   val parts = if (args.isEmpty) partNames else args.toSeq
   for (p <- parts) require(partNames.contains(p), s"unknown part $p, expected some of: ${partNames.mkString(", ")}")
   // Processes that run at the same time must not share a workspace: SpinalHDL puts the generated
@@ -316,7 +320,13 @@ object BoardTopSim extends App {
     def write(text: String): Unit = sendKeys(dut, typing(text))
 
     // The screen as it should be, from the top; `line` is what is typed, the rest what it answers.
-    val lines = mutable.ArrayBuffer(" Baiyulan shell v0.1", "Type help for the commands.", "")
+    val lines = mutable.ArrayBuffer[String]()
+    // Waits until the shell has drawn its first lines, after power-up or after it was loaded.
+    def started(): Unit = {
+      lines.clear()
+      lines ++= Seq(" Baiyulan shell v0.1", "Type help for the commands.", "")
+      sleep(100000L * period)
+    }
     def answer(line: String, answers: String*): Unit = {
       lines += s"> $line".reverse.dropWhile(_ == ' ').reverse
       lines ++= answers
@@ -339,7 +349,7 @@ object BoardTopSim extends App {
         assert(color == wanted, f"$what, $name: column $column of the prompt has background 0x$color%03x")
       }
     }
-    sleep(100000L * period) // the program draws its first lines
+    started()
   }
 
   // shell.c: the commands, right and wrong ones.
@@ -482,6 +492,41 @@ object BoardTopSim extends App {
       Seq("help", "clear", "echo", "led", "seg", "sw", "btn", "fib", "color", "peek", "poke", "keys", "Numbers:")
     assert(help.map(_.trim.takeWhile(_ != ' ')) == names, s"$what: help shows ${help.mkString("\n", "\n", "")}")
     println(s"$what: colours, clear and help typed on the PS/2 pins and read off the VGA pins")
+  }
+
+  // From the shell to other programs and back, over the serial port.
+  def checkBoot(dut: BoardTop, what: String): Unit = {
+    val user = new ShellUser(dut, what)
+    import user._
+    val received = mutable.Queue[Int]()
+    UartSerial.monitor(dut.io.uart.txd, bitTime, received, s"$what, uart_txd")
+    val pc = new UartLoader(dut.io.uart.rxd, received, bitTime, what)
+
+    command("led 5")
+    command("color 14 1")
+    assert(look(dut, cd).leds == 5, s"$what: the shell from the bitstream does not run")
+
+    pc.load(Program.build("c/hello"))
+    pc.expect("Hello from C on miniCPU!\r\n", maxBits = 20000)
+    pc.expect("neg: -42\r\n", maxBits = 20000)
+    waitFor(dut, cd, Seen(leds = 0xf0, value = 0x3c * 0x3c, dots = 0x01), s"$what, hello")
+    println(s"$what: hello loaded from the shell, printed on the serial port and halted")
+
+    pc.load(Program.build("unified/fib_table"))
+    for (n <- Seq(10, 47)) {
+      dut.io.sw #= n
+      waitFor(dut, cd, Seen(leds = n, value = fib(n), dots = 0), s"$what, fib_table, sw=$n")
+    }
+    println(s"$what: fib_table loaded after the halt")
+
+    pc.load(Program.build("c/shell"))
+    started()
+    assert(look(dut, cd) == Seen(0, 0, 0), s"$what: with the shell back the board shows ${look(dut, cd)}")
+    command("led 6")
+    command("sw", "0x2f (47)")
+    assert(look(dut, cd).leds == 6, s"$what: the loaded shell does not run commands")
+    checkScreen("boot_shell", cursor = 2)
+    println(s"$what: the shell loaded again and working")
   }
 
   // keyboard.c: types on the PS/2 pins and reads the screen.
@@ -704,6 +749,12 @@ object BoardTopSim extends App {
   if (parts.contains("shell_color")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkShellColor(dut, s"unified layout, ${kind.name} core, shell colours")
     println(s"BoardTopSim shell_color passed in the unified layout on the ${kind.name} core")
+  }
+
+  // 11. The bootloader.
+  if (parts.contains("boot")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkBoot(dut, s"unified layout, ${kind.name} core, bootloader")
+    println(s"BoardTopSim boot passed in the unified layout on the ${kind.name} core")
   }
 
   println("BoardTopSim passed")

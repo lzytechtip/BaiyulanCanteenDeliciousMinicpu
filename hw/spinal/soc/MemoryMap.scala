@@ -61,6 +61,7 @@ case class MemoryMap(program: Seq[BigInt]) extends Component with MemoryPorts {
       io.btn,
       io.uartTx,
       io.uartRx,
+      io.restarted,
       io.audio,
       io.audioFree,
       io.vgaText,

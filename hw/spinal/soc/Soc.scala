@@ -20,6 +20,13 @@ import spinal.lib.com.uart.Uart
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
 // then keeps its registers, its PC and the memories exactly as they are.
+//
+// Restart: when a break on the serial line ends (UartPort.lineBreak), the core, the peripheral registers
+// and `halted` are reset, so the core starts again at address 0, whatever it was doing. The memories
+// keep their contents, and the UART, the audio output, the VGA display and the keyboard port run on. The
+// `restarted` bit of the UART status register then tells the boot code to load a program from the serial
+// port (sw/boot/boot.S). It waits for the end of the break so that a serial line that is low all the
+// time, with nothing connected, does not keep the program from running.
 case class Soc(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
@@ -39,8 +46,20 @@ case class Soc(
     val ps2 = slave(Ps2Pins())
   }
 
-  val core = coreKind.build()
-  val memoryMap = layout.build(program)
+  val uart = UartPort(uartDivider)
+  io.uart <> uart.io.uart
+
+  val restart = new Area {
+    val pulse = uart.io.lineBreak.fall(initAt = False)
+    val happened = RegInit(False) setWhen (pulse)
+    // From a register, because glitches must not get into a reset. Also high during the SoC's reset.
+    val reset = RegNext(pulse, init = True)
+  }
+  // The clock domain of what a restart resets: the same clock, another reset.
+  private val programCd = ClockDomain.current.copy(reset = restart.reset)
+
+  val core = programCd(coreKind.build())
+  val memoryMap = programCd(layout.build(program))
 
   core.io.ibus <> memoryMap.io.ibus
   core.io.dbus <> memoryMap.io.dbus
@@ -50,10 +69,9 @@ case class Soc(
   io.seg := memoryMap.io.seg
 
   // The serial port keeps running after the halt, so bytes already handed to it still go out.
-  val uart = UartPort(uartDivider)
   uart.io.tx << memoryMap.io.uartTx
   uart.io.rx >> memoryMap.io.uartRx
-  io.uart <> uart.io.uart
+  memoryMap.io.restarted := restart.happened
 
   // So does the audio output: samples already in its FIFO still play.
   val audio = AudioPwm(audioDivider)
@@ -73,7 +91,7 @@ case class Soc(
   keyboard.io.keys >> memoryMap.io.keys
   memoryMap.io.keyLine := keyboard.io.line
 
-  val halted = Reg(Bool()) init False
+  val halted = programCd(RegInit(False))
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {
     halted := True
   }

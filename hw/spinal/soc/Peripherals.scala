@@ -13,7 +13,9 @@ import spinal.lib._
 //   0xFFFF_F80C  UART data: a store sends its low byte (byte lane 0), a load takes the oldest
 //                received byte (low 8 bits). See below.
 //   0xFFFF_F810  UART status: read only. Bit 0 rxValid: a received byte is waiting.
-//                Bit 1 txReady: the UART can take a byte to send. The other bits read 0.
+//                Bit 1 txReady: the UART can take a byte to send.
+//                Bit 2 restarted: a break on the serial line has restarted the program since the
+//                board was configured (see Soc). The other bits read 0.
 //   0xFFFF_F814  push buttons: read only, btn[4:0] in the low 5 bits, 1 = pressed. Bit i is button
 //                S<i> of the board (see BoardTop). The level as it is now: no debouncing, no latching.
 //   0xFFFF_F818  audio data: a store puts its low byte (byte lane 0) into the audio FIFO as one
@@ -57,6 +59,7 @@ class Peripherals(
     btn: Bits,
     uartTx: Stream[Bits],
     uartRx: Stream[Bits],
+    restarted: Bool,
     audio: Stream[Bits],
     audioFree: UInt,
     vgaText: Flow[VgaTextWrite],
@@ -109,7 +112,7 @@ class Peripherals(
 
   keys.ready := dbus.read && hitKeyboard
 
-  val uartStatus = B(0, 30 bits) ## uartTx.ready ## uartRx.valid
+  val uartStatus = B(0, 29 bits) ## restarted ## uartTx.ready ## uartRx.valid
 
   val rdata = Bits(32 bits)
   rdata := B(0, 32 bits)
@@ -144,6 +147,7 @@ object Peripherals {
   // Bits of the UART status register.
   val rxValidBit = 0
   val txReadyBit = 1
+  val restartedBit = 2
   // Bit of the keyboard register: the low 8 bits hold a received byte.
   val keyValidBit = 8
 

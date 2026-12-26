@@ -105,7 +105,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F804` | 开关：只读，低 8 位是 `sw[7:0]`，其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F808` | 数码管：写入的 32 位数以十六进制显示在 8 位数码管上，可读回 |
 | 数据（`dbus`） | `0xFFFF_F80C` | UART 数据：`sw` 发送写入值的低 8 位；`lw` 取走最早收到的一个字节（低 8 位），没有收到字节时读出 0 |
-| 数据（`dbus`） | `0xFFFF_F810` | UART 状态：只读。第 0 位 rxValid：有收到的字节等着读；第 1 位 txReady：可以发送。其余位为 0 |
+| 数据（`dbus`） | `0xFFFF_F810` | UART 状态：只读。第 0 位 rxValid：有收到的字节等着读；第 1 位 txReady：可以发送；第 2 位 restarted：配置 FPGA 以后，CPU 被串口的 break 重启过（见下面的 UART）。其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F814` | 按键：只读，低 5 位是 `btn[4:0]`，第 i 位是按键 S*i*，按住时为 1。其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F818` | 音频数据：`sw` 把写入值的低 8 位作为一个采样放进音频 FIFO；读出 0 |
 | 数据（`dbus`） | `0xFFFF_F81C` | 音频空位：只读，音频 FIFO 还能放多少个采样，0 表示满了 |
@@ -117,11 +117,11 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
 - 取指超出 IMEM 得到 0。
 
-**统一布局（`unified`）**：端口分开、存储统一，和 Cortex-M 类似。`ibus` 和 `dbus` 共用一张地址表，同一个地址从两条总线看到的是同一个东西。为以后的串口加载和 C 程序打基础。
+**统一布局（`unified`）**：端口分开、存储统一，和 Cortex-M 类似。`ibus` 和 `dbus` 共用一张地址表，同一个地址从两条总线看到的是同一个东西。串口加载和 C 程序都靠它。
 
 | 地址 | 内容 | `ibus` 取指 | `dbus` 读 | `dbus` 写 |
 |---|---|---|---|---|
-| `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
+| `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)）：上电后直接跳到 RAM 起始地址；被串口的 break 重启后是 bootloader，从串口收一个程序放进 RAM 再跳过去 | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
 | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB，和哈佛布局相同 | 0 | 0 | ✓ |
@@ -139,6 +139,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
   - 发送：先查 txReady 为 1，再往数据寄存器 `sw`（或写到第 0 个字节的 `sb`）。txReady 为 0 时写入的字节直接丢掉。
   - 接收：先查 rxValid 为 1，再从数据寄存器 `lw`，每条 `lw` 取走一个字节，读状态寄存器不取走。接收 FIFO 满了以后再到的字节会丢掉，所以程序要及时读。
+  - **break 重启**：电脑把数据线拉低超过 13 位的时间再放开，叫发一个 break（正常的字节最多连续低 9 位，不会误判）。硬件在 break 结束时复位 CPU、外设寄存器（LED、数码管、VGA 滚动）和停机状态，CPU 从地址 0 重新开始，不管原来在跑什么、有没有停机。存储器的内容、VGA 字符内存、收发和音频 FIFO 都不变，restarted 位从此一直为 1，直到重新配置 FPGA。哈佛布局也一样会重启，但那里没有 bootloader，只是原来的程序从头再跑，DMEM 不清零。
 - **按键**：板上 5 个按键排成十字，位序和官方 `EGo1.xdc` 的 `btn_pin[4:0]` 一致：
 
   ```
@@ -190,7 +191,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS`、`VGA_TEXT`、`KEYBOARD` 等），C 程序 `#include "board.h"` 后直接读写。
   - 只有 RV32I，乘除法由编译器换成 libgcc 的函数调用（`__mulsi3`、`__divsi3` 等），比硬件慢得多。
   - `printf`/`scanf` 用 picolibc 的整数版：支持 `%d %u %x %c %s` 等，不支持 `%f`。默认版能打印浮点，但要多占约 12 KB。
-- 改了 `romBytes`、`ramBytes`，要同时改链接脚本开头的 `__rom_size`、`__ram_size`。
+- 改了 `romBytes`、`ramBytes`，要同时改 `link-boot.ld`、`link-unified.ld` 开头的 `__rom_size`、`__ram_size`，RAM 大小还要改 `sw/host/load.py` 里的 `RAM_BYTES`。
 - **写入指令后再执行**：RISC-V 规定写完指令要执行 `fence.i` 才能保证取到新指令，但我们的核把 `fence.i` 当空指令。实际效果：
   - 写完以后用跳转（`jal`、`jalr`、分支）跳过去执行，总能取到新指令，`sw` 后面紧跟 `jalr` 也可以。这是 bootloader 的用法，`sw/unified/copy_exec.S` 专门测这一点。
   - 流水线核会提前取指：如果 `sw` 写的是紧跟在它后面的第 1–3 条指令，那几条已经取进流水线，执行的是旧内容；第 4 条起才是新内容。`fence.i` 在这里也不起作用。不要这样写程序。
@@ -215,7 +216,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 |---|---|---|
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
-| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader 待做 |
+| B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader（[sw/host/load.py](sw/host/load.py) 从串口换程序）已上板 |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；PS/2 键盘已上板；SRAM 待做 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | ⏳ 命令行（shell 程序）已上板；其余 🍰🍰 |
 
@@ -224,7 +225,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 里程碑 | 需要 | 效果 |
 |---|---|---|
 | M1. 第一次上板 | A1 + B1 | 用 13 条基础指令写、GCC 汇编的斐波那契程序在 EGo1 上运行，开关输入，数码管显示。✅ 已上板跑通 |
-| M2. 跑 C 程序 | A3 + B2 | GCC 编译的 C 程序通过串口下载到流水线 CPU 上运行 |
+| M2. 跑 C 程序 | A3 + B2 | GCC 编译的 C 程序通过串口下载到流水线 CPU 上运行。✅ 已上板跑通（hello，用 load.py 下载） |
 | M3. 白玉兰电脑 | A4 + B4 | 终极饼 |
 
 ## 验证方式
@@ -290,6 +291,8 @@ hw/
 │   │       ├── UartStreams.scala        两个 MemoryMapSim 共用的 UART 寄存器检查
 │   │       ├── UartPortSim.scala        串口仿真：从引脚收发，看有没有丢字节、乱序
 │   │       ├── UartSerial.scala         仿真里的电脑一端：按位收发串口帧
+│   │       ├── UartLoader.scala         仿真里的 load.py：发 break，按 bootloader 的协议送程序
+│   │       ├── BootSim.scala            bootloader 仿真：break 重启、装满 RAM、错误的长度和 CRC、传到一半断掉
 │   │       ├── AudioPwmSim.scala        音频仿真：逐拍比对模型，从引脚量脉宽还原出采样
 │   │       ├── AudioPwmModel.scala      AudioPwm 的逐拍参考模型
 │   │       ├── AudioStreams.scala       两个 MemoryMapSim 共用的音频寄存器检查
@@ -331,14 +334,15 @@ sw/                           跑在 miniCPU 上的程序
 ├── tests/                    CPU 测试程序，带手算的期望值
 ├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、tone.S（音调）、
 │                             play.S（放电脑串口送来的歌）、led_halt.S（测停机）
-├── host/                     电脑端脚本：play.py（把歌转成采样，通过串口送给 play.S）
+├── host/                     电脑端脚本：play.py（把歌转成采样，通过串口送给 play.S）、
+│                             load.py（通过串口把程序送到板子上运行）
 ├── music/                    放歌用的音频文件，自己放进来，不提交
-├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
+├── boot/                     统一布局的启动代码 boot.S（跳到 RAM，或者从串口收程序）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
-│                             fib_table（查表的斐波那契，上板默认程序）
+│                             fib_table（查表的斐波那契）
 ├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）、vga.c（屏幕：颜色、字符表、终端）、
 │                             keyboard.c（键盘打字，显示在屏幕上）、
-│                             shell.c（命令行）
+│                             shell.c（命令行，上板默认程序）
 ├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、vga.c（屏幕当终端）、
 │                             keyboard.c（扫描码翻译成按键）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
@@ -393,6 +397,9 @@ sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满
 sbt "soc/runMain soc.AudioPwmSim"             # 音频：逐拍比对模型，从引脚的脉宽检查放出的采样和顺序
 sbt "soc/runMain soc.VgaTextSim"              # VGA：每拍检查同步时序，整幅画面逐像素比对模型，滚屏
 sbt "soc/runMain soc.Ps2PortSim"              # 键盘接口：所有字节、真实键盘的速度、FIFO 满、坏帧、断帧、毛刺
+sbt "soc/runMain soc.BootSim"                 # bootloader：上电直接运行程序；各种长度的 break；程序装满 RAM；
+                                              #   错误的长度和 CRC；传到一半断掉。可以加参数只跑一部分：
+                                              #   breaks、images、refused，几部分可以同时跑
 sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
                                               #   统一布局跑 sw/unified/ 和 sw/c/ 里带 expect: 的程序（rv32i 核）
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
@@ -404,9 +411,10 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   统一布局跑 fib_table 和 C 程序 vga（rv32i 核）：从 VGA 引脚认出屏幕上的
                                               #   字，再从串口打字直到滚屏，画面存成 simWorkspace/BoardTop/vga*.png；
                                               #   跑 C 程序 keyboard：从 PS/2 引脚敲遍所有字符和功能键，看屏幕；
-                                              #   跑 C 程序 shell：敲命令，看屏幕、LED 和数码管上的结果
+                                              #   跑 C 程序 shell：敲命令，看屏幕、LED 和数码管上的结果；
+                                              #   从 shell 通过串口换成 hello、fib_table，再换回 shell
                                               #   可以加参数只跑一部分：single、pipeline、rv32i、fib_table、
-                                              #   vga、keyboard、shell、shell_edit、shell_color，
+                                              #   vga、keyboard、shell、shell_edit、shell_color、boot，
                                               #   工作目录变成 simWorkspace/parts_<参数>/，几部分可以同时跑
 ```
 
@@ -479,7 +487,7 @@ sbt "soc/runMain soc.BoardTopVerilog programs/tone"     # 音调，见下面"板
 sbt "soc/runMain soc.BoardTopVerilog programs/play"     # 放歌，见下面"板上操作（play 程序：放歌）"
 sbt "soc/runMain soc.BoardTopVerilog tests/loop"    # 换成别的程序，这里是 sw/tests/loop.S
 sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline 或 rv32i，可以和程序名一起写
-sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
+sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/c/shell.c，见下面"用串口换程序"
 sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换程序：程序要在 sw/unified/ 或 sw/c/ 里
 sbt "soc/runMain soc.BoardTopVerilog c/hello unified"        # C 程序，见下面"板上操作（hello 程序：C）"
 sbt "soc/runMain soc.BoardTopVerilog c/vga unified"          # VGA 屏幕，见下面"板上操作（vga 程序）"
@@ -488,7 +496,7 @@ sbt "soc/runMain soc.BoardTopVerilog c/shell unified"        # 命令行，见�
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 
-程序的机器码直接写进 `BoardTop.v` 里 IMEM（统一布局是 Boot ROM 和 RAM）的初值，所以 Vivado 只需要这一个 Verilog 文件。统一布局的 `fib_table` 在板上的操作和 fib 程序相同。在板上换程序，要重新生成 Verilog，再重新综合。
+程序的机器码直接写进 `BoardTop.v` 里 IMEM（统一布局是 Boot ROM 和 RAM）的初值，所以 Vivado 只需要这一个 Verilog 文件。统一布局的 `fib_table` 在板上的操作和 fib 程序相同。统一布局在板上换程序不用重新综合，见下面的[用串口换程序](#用串口换程序bootloader)；哈佛布局要重新生成 Verilog，再重新综合。
 
 ### 上板（EGo1）
 
@@ -506,6 +514,40 @@ sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v�
 `program.tcl` 只把设计装进 FPGA，断电就没了。`flash.tcl` 把它写进板上的 SPI Flash（N25Q32，3.3 V，见用户手册第 5 节），以后每次上电 FPGA 都会自己从 Flash 读出设计，不用再接电脑下载。上电后要等几秒，FPGA 读完 Flash 后 D24 灯亮，程序才开始运行。想换回别的设计，重新跑一次 `flash.tcl` 就会覆盖；用 `program.tcl` 临时下载也可以，但下次上电又会从 Flash 启动。
 
 整个 SoC 跑在 25 MHz 上。如果 `build.tcl` 报时序不满足（WNS < 0），就把 [BoardTop.scala](hw/spinal/soc/BoardTop.scala) 里的 `CLKOUT0_DIVIDE_F` 调大、`socFrequency` 相应调小（例如 50.0 对应 20 MHz），再重新生成 Verilog。
+
+### 用串口换程序（bootloader）
+
+统一布局的设计上板一次以后，换程序只要一条命令，几秒钟，不用 Vivado。比特流里自带 shell，每次上电都先进 shell。
+
+1. 只做一次：`sbt "soc/runMain soc.BoardTopVerilog unified"`，综合，用 `flash.tcl` 写进 Flash（或者用 `program.tcl` 下载）。
+2. 电脑上装 pyserial：`pip install pyserial`。串口号见"板上操作（echo 程序）"；占着这个串口的终端要先关掉。
+3. 送程序：
+
+   ```sh
+   python sw/host/load.py COM3 c/hello --terminal    # Windows；Linux 把 COM3 换成 /dev/ttyUSB0
+   python sw/host/load.py COM3 unified/fib_table
+   python sw/host/load.py COM3 c/shell               # 换回 shell
+   ```
+
+- 板子正在跑什么都行，死循环、已经停机也行：脚本先发一个 break，CPU 就会重启进 bootloader。
+- `--terminal` 表示送完以后接着当串口终端用，`printf` 的输出显示在这里，按 Ctrl+] 退出。
+- 送过去的程序断电就没了，重新上电又是比特流里的程序（要用 `flash.tcl` 写过 Flash）。
+- 有 `make` 的电脑上，脚本会先编译程序。Windows 上一般没有，先在 WSL 里运行 `make -C sw build/c/hello.hex`，再在 Windows 里运行脚本；程序改了忘记重新编译时脚本会提醒。
+- 在 WSL 里直接运行脚本，要先用 [usbipd-win](https://github.com/dorssel/usbipd-win) 把板子接进 WSL：
+  - 只做一次：Windows 管理员 PowerShell 里 `winget install usbipd`，重新打开后 `usbipd bind --hardware-id 0403:6010`；WSL 里 `sudo usermod -aG dialout $USER`，再重新登录 WSL。
+  - 每次插上板子或重启 WSL 后：PowerShell 里 `usbipd attach --wsl --hardware-id 0403:6010`。串口是 `/dev/ttyUSB1`（`ttyUSB0` 是 JTAG 那一路）。
+  - JTAG 和串口是同一个 USB 设备，接进 WSL 以后 Windows 上的 Vivado 就找不到板子了。要下载比特流，先 `usbipd detach --hardware-id 0403:6010`。
+- 只能送 `sw/c/` 和 `sw/unified/` 里的程序。改了硬件（`hw/spinal/`）或 `boot.S`，还是要重新综合。
+
+数码管显示 bootloader 的状态：
+
+| 数码管 | 意思 |
+|---|---|
+| `B0070000` | 等电脑送程序 |
+| `B007nnnn` | 正在收，已经收了 `nnnn` 字节（十六进制） |
+| `B007EEEE` | 长度或校验和不对，程序没有运行。再送一次就行 |
+
+协议写在 [sw/boot/boot.S](sw/boot/boot.S) 开头。程序开始运行时，RAM 里镜像以外的部分和外设寄存器都是 0，和上电时一样；只有屏幕上还留着上一个程序的字。
 
 ### 板上操作（fib 程序）
 
