@@ -32,15 +32,18 @@ import scala.collection.mutable
 //      modifier keys and the keys without a character; the screen must show them. Saved as keyboard.png.
 //  10. sw/c/shell.c, likewise: types commands, right and wrong ones; checks the answers on the screen, the
 //      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
-//      and help; 10d uptime, sleep and beep against the clock and the audio pin; 10e the game,
-//      steered to the food by what the screen shows. Saved as shell*.png and snake*.png.
+//      and help; 10d uptime, sleep and beep against the clock and the audio pin; 10e snake,
+//      steered to the food by what the screen shows; 10f tetris, every pixel compared with TetrisModel while
+//      pieces are placed until rows are full, 10g its times, keys that are held, and the end of a game. Saved as
+//      shell*.png, snake*.png and tetris*.png.
 //  11. The bootloader, with the shell as the program in the bitstream: the PC sends a break and loads
 //      sw/c/hello.c (which halts), then sw/unified/fib_table.S, then the shell again, which must work as after
 //      power-up. The protocol itself, with everything that can go wrong, is checked in BootSim.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
 // 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color",
-// "shell_time" and "snake" (10, 10b, 10c, 10d, 10e) for 7 to 10, "boot" for 11. No arguments: everything.
+// "shell_time", "snake", "tetris" and "tetris_time" (10, 10b to 10g) for 7 to 10, "boot" for 11. No arguments:
+// everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
@@ -56,6 +59,8 @@ object BoardTopSim extends App {
       "shell_color",
       "shell_time",
       "snake",
+      "tetris",
+      "tetris_time",
       "boot"
     )
   val parts = if (args.isEmpty) partNames else args.toSeq
@@ -385,12 +390,12 @@ object BoardTopSim extends App {
     command("btn", "S1 S3")
     command("fib 47", "2971215073")
     command("echo a  b c d e f g h", "a b c d e f g h")
-    // Memory: the program's first words, then a free place in the RAM.
+    // Memory: the program's first words, then a free place in the RAM, between the program and the stack.
     val image = Program.build("c/shell")
     def words(first: Int, n: Int) = (first until first + n).map(i => f" ${image(i).toLong}%08x").mkString
     command("peek 0x10000 6", "00010000:" + words(0, 4), "00010010:" + words(4, 2))
-    command("poke 0x12f00 0x89ABCDEF")
-    command("peek 0x12f00", "00012f00: 89abcdef")
+    command("poke 0x18000 0x89ABCDEF")
+    command("peek 0x18000", "00018000: 89abcdef")
     checkScreen("shell", cursor = 2)
 
     // The scan codes: letting go of Enter, Ctrl+C, a dropped frame (0x11 with the wrong parity), then Esc,
@@ -524,6 +529,7 @@ object BoardTopSim extends App {
         "sleep",
         "beep",
         "snake",
+        "tetris",
         "keys",
         "Numbers:"
       )
@@ -729,6 +735,160 @@ object BoardTopSim extends App {
     assert(look(dut, cd).leds == 9, s"$what: after the game the shell does not run commands")
     checkScreen("snake_left", cursor = 2)
     println(s"$what: played on the PS/2 pins, watched on the VGA pins")
+  }
+
+  // The shell's tetris (sw/games/tetris.c), also with a faster clock: at 200 cycles per ms a row takes 160000 at
+  // first. That is longer than it takes to type where a piece goes, so a piece that has not been dropped yet is
+  // still at the top. To check the times the clock must be slower: the program needs about 16000 cycles to draw a
+  // row's step and the score, which must be less than the 50 ms per row while Down is held.
+  val tetrisCyclesPerMs = 200
+  val tetrisTimeCyclesPerMs = 500
+  class TetrisUser(dut: BoardTop, what: String) extends ShellUser(dut, what) {
+    val model = new TetrisModel
+    val (up, down, left, right, space, esc, enter, p) = (0x63, 0x60, 0x61, 0x6a, 0x29, 0x08, 0x5a, 0x4d)
+
+    // Compares every pixel with the model, after it has learned from the screen what it cannot know.
+    def check(name: String, learn: Array[Int] => Unit = _ => ()): Unit = {
+      sleep(20000L * period)
+      val picture = takePicture(monitor, name, what)
+      learn(picture)
+      VgaMonitor.compare(picture, model.picture, s"$what, $name")
+      val shown = f"${look(dut, cd).value}%x"
+      assert(shown == model.score.toString, s"$what, $name: the display shows $shown, not the score ${model.score}")
+    }
+    // The kinds of the falling and the next piece, when the falling one has just come in.
+    def learnPieces(picture: Array[Int]): Unit = {
+      model.piece = Some(TetrisModel.pieceIn(picture))
+      model.next = Some(TetrisModel.nextIn(picture))
+      for (kind <- model.piece ++ model.next) assert(TetrisModel.kinds(kind), s"$what: a piece of colour $kind")
+    }
+    def pause(): Unit = { keys(p); model.message = "Paused.   P: go on   Esc: leave" }
+    def goOn(): Unit = { keys(p); model.message = "" }
+
+    write("tetris\n")
+    sleep(200000L * period)
+    check("tetris_start")
+    keys(enter)
+    model.newGame()
+    pause()
+    check("tetris_first", learnPieces)
+  }
+
+  // Places pieces until rows have been full.
+  def checkTetris(dut: BoardTop, what: String): Unit = {
+    val user = new TetrisUser(dut, what)
+    import user._
+    val seen = mutable.ArrayBuffer(model.piece.get, model.next.get)
+    // Two pieces are known at a time: place both, then look.
+    while (model.lines < 2 || seen.size < 12) {
+      assert(seen.size < 30, s"$what: only ${model.lines} rows were full after ${seen.size} pieces")
+      goOn()
+      for (_ <- 0 until 2) {
+        val (turns, dx) = model.bestMove
+        keys(Seq.fill(turns)(up) ++ Seq.fill(math.abs(dx))(if (dx < 0) left else right) :+ space: _*)
+        model.turns = turns
+        model.x += dx
+        model.drop()
+      }
+      pause()
+      check(s"tetris_${seen.size}", learnPieces)
+      seen ++= model.piece ++ model.next
+    }
+    for (bag <- seen.grouped(7)) assert(bag.distinct.size == bag.size, s"$what: a kind came twice among 7: $seen")
+    println(s"$what: ${seen.size - 2} pieces placed, ${model.lines} rows cleared, score ${model.score}")
+  }
+
+  // How the pieces move by themselves and while a key is held; the end of a game; the next one; leaving.
+  def checkTetrisTime(dut: BoardTop, what: String): Unit = {
+    val user = new TetrisUser(dut, what)
+    import user._
+
+    def waitMs(ms: Double): Unit = sleep((ms * tetrisTimeCyclesPerMs * period).toLong)
+
+    // It falls a row every 800 ms.
+    goOn()
+    waitMs(2.5 * 800)
+    pause()
+    model.y = 2
+    check("tetris_falls")
+
+    // Left, held, takes it to the wall: at once, after 170 ms, then every 50 ms.
+    goOn()
+    sendKeys(dut, Ps2Keyboard.press(left))
+    waitMs(170 + 50 * 6)
+    sendKeys(dut, Ps2Keyboard.release(left))
+    pause()
+    model.x = 0
+    check("tetris_left")
+
+    // Down, held, takes it down a row every 50 ms, for a point each.
+    goOn()
+    sendKeys(dut, Ps2Keyboard.press(down))
+    waitMs(50 * 8)
+    sendKeys(dut, Ps2Keyboard.release(down))
+    pause()
+    check(
+      "tetris_down",
+      { picture =>
+        val column = TetrisModel.cells(model.piece.get, 0).filter(_._2 == 1).map(_._1).min
+        val above = TetrisModel.cells(model.piece.get, 0).filter(_._1 == column).map(_._2).min
+        val fallen = TetrisModel.firstRow(picture, column) - above - model.y
+        assert(fallen >= 8 && fallen <= 10, s"$what: $fallen rows in 400 ms with Down held")
+        model.y += fallen
+        model.scored(fallen)
+      }
+    )
+
+    // Space, held for so long that the keyboard repeats it, drops only this one.
+    goOn()
+    sendKeys(dut, Seq.fill(6)(space) ++ Ps2Keyboard.release(space))
+    model.drop()
+    pause()
+    check("tetris_space", learnPieces)
+
+    // Down to the floor; there it can still be moved for 500 ms, then it stays. It goes to the right first, where
+    // nothing is in its way.
+    goOn()
+    keys(right, right, right)
+    model.x += 3
+    sendKeys(dut, Ps2Keyboard.press(down))
+    waitMs(50 * 20)
+    sendKeys(dut, Ps2Keyboard.release(down))
+    keys(right)
+    val rows = Iterator.from(0).takeWhile(y => model.fits(0, model.x, y)).size - 1
+    model.y = rows
+    model.scored(rows)
+    model.x += 1
+    assert(model.fits(0, model.x, model.y) && !model.fits(0, model.x, model.y + 1), s"$what: a bad place for this test")
+    waitMs(550)
+    model.land()
+    pause()
+    check("tetris_rests", learnPieces)
+
+    // One on top of the other until there is no more room.
+    goOn()
+    keys(Seq.fill(20)(space): _*)
+    sleep(20000L * period)
+    val end = VgaMonitor.text(takePicture(monitor, "tetris_over", what))
+    assert(end(26).trim == "Game over.   Enter: again   Esc: leave", s"$what: the message is \"${end(26)}\"")
+    val Score = raw".*Score +(\d+)".r
+    val score = end(4) match { case Score(n) => n.toInt; case line => sys.error(s"$what: no score in \"$line\"") }
+    assert(score > model.score && f"${look(dut, cd).value}%x" == score.toString, s"$what: the last score is $score")
+
+    // A new game; the best score stays.
+    keys(enter)
+    model.best = score
+    model.newGame()
+    pause()
+    check("tetris_again", learnPieces)
+
+    keys(esc)
+    sleep(100000L * period)
+    lines.clear()
+    command("led 9")
+    assert(look(dut, cd).leds == 9, s"$what: after the game the shell does not run commands")
+    checkScreen("tetris_left_game", cursor = 2)
+    println(s"$what: falling, held keys, landing, the end and a new game checked on the VGA pins")
   }
 
   // From the shell to other programs and back, over the serial port.
@@ -997,6 +1157,18 @@ object BoardTopSim extends App {
     compile("c/shell", kind, MemoryLayout.unified(), cyclesPerMs = snakeCyclesPerMs).doSim(seed = 42) { dut =>
       checkSnake(dut, s"unified layout, ${kind.name} core, snake")
       println(s"BoardTopSim snake passed in the unified layout on the ${kind.name} core")
+    }
+
+  if (parts.contains("tetris"))
+    compile("c/shell", kind, MemoryLayout.unified(), cyclesPerMs = tetrisCyclesPerMs).doSim(seed = 42) { dut =>
+      checkTetris(dut, s"unified layout, ${kind.name} core, tetris")
+      println(s"BoardTopSim tetris passed in the unified layout on the ${kind.name} core")
+    }
+
+  if (parts.contains("tetris_time"))
+    compile("c/shell", kind, MemoryLayout.unified(), cyclesPerMs = tetrisTimeCyclesPerMs).doSim(seed = 42) { dut =>
+      checkTetrisTime(dut, s"unified layout, ${kind.name} core, tetris time")
+      println(s"BoardTopSim tetris_time passed in the unified layout on the ${kind.name} core")
     }
 
   // 11. The bootloader.

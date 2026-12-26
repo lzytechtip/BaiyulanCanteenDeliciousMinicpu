@@ -74,8 +74,9 @@ build/c/%.elf: c/%.c $(CRT) crt/board.h link-unified.ld
 	$(CC) $(C_CFLAGS) $(C_LDFLAGS) -o $@ $(CRT) $< $(EXTRA)
 
 # The shell's games.
-build/c/shell.elf: EXTRA := games/snake.c
-build/c/shell.elf: games/snake.c games/snake.h
+GAMES := games/game.c games/snake.c games/tetris.c
+build/c/shell.elf: EXTRA := $(GAMES)
+build/c/shell.elf: $(GAMES) $(GAMES:.c=.h)
 
 # od prints each 4-byte group as a number in the host's byte order. RISC-V and x86 are both
 # little endian, so the numbers are exactly the instruction words.

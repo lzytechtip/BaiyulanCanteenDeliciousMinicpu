@@ -9,6 +9,7 @@
 
 #include "board.h"
 #include "snake.h"
+#include "tetris.h"
 
 #define PROMPT "> "
 // The longest line: with the prompt, and the cursor after the last character, it just fills a screen line.
@@ -227,6 +228,13 @@ static void snake(int count, char **args) {
   vga_clear();
 }
 
+static void tetris(int count, char **args) {
+  (void)count, (void)args;
+  tetris_play();
+  text_color();
+  vga_clear();
+}
+
 // Shows the bytes the keyboard sends, to find out what a key does. The first ones are from letting go of Enter.
 // Bits that came over the wires but made no byte, because the hardware dropped the frame, show as
 // [how many, the last 11 of them in hex].
@@ -281,6 +289,7 @@ static const struct command {
     {"sleep", "ms", "wait, up to 60000 ms", 1, 1, sleep},
     {"beep", "[hz [ms]]", "play a tone, 1000 Hz for 200 ms", 0, 2, tone},
     {"snake", "", "a game: arrow keys, Space, Esc to leave", 0, 0, snake},
+    {"tetris", "", "a game: arrow keys, Space, P, Esc to leave", 0, 0, tetris},
     {"keys", "", "show the scan codes the keyboard sends", 0, 0, keys},
 };
 #define COMMANDS (sizeof commands / sizeof commands[0])

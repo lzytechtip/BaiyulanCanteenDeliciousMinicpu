@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "game.h"
 
 enum { WIDTH = VGA_COLS / 2, HEIGHT = VGA_ROWS - 1, SQUARES = (WIDTH - 2) * (HEIGHT - 2) };
 
@@ -29,7 +30,6 @@ static int turns[2];           // the next ones, typed since: two, so that a qui
 static unsigned turn_count;
 
 static unsigned score, best;
-static uint32_t random_state;
 
 // ---- Drawing
 
@@ -46,40 +46,10 @@ static void show_status(const char *message) {
   snprintf(line + n, sizeof line - n, "%*s%s ", gap, "", message);
   for (int i = 0; i < VGA_COLS; i++) VGA_TEXT[0][i] = VGA_CELL(line[i], VGA_WHITE, VGA_BLUE);
 
-  uint32_t digits = 0; // the display shows hex digits: give it the decimal ones
-  for (unsigned rest = score, shift = 0; rest; rest /= 10, shift += 4) digits |= rest % 10 << shift;
-  DISPLAY = digits;
-}
-
-// ---- Sound that plays while the game goes on: `sound_run` must be called again before the audio FIFO is
-// empty (64 ms). board.h's beep() would stop the game for as long as the tone.
-
-static unsigned sound_hz, sound_left, sound_phase; // sound_left: samples still to come
-
-static void sound_start(unsigned hz, unsigned ms) {
-  sound_hz = hz;
-  sound_left = ms * 8;
-  sound_phase = 0;
-}
-
-static void sound_run(void) {
-  while (sound_left && AUDIO_FREE) {
-    sound_left--;
-    AUDIO_DATA = !sound_left ? 0x80 : sound_phase < 4000 ? 0xa0 : 0x60; // it ends in the middle: silence
-    sound_phase += sound_hz;
-    if (sound_phase >= 8000) sound_phase -= 8000;
-  }
+  display_decimal(score);
 }
 
 // ---- The game
-
-// A random number below n (xorshift32).
-static unsigned random_below(unsigned n) {
-  random_state ^= random_state << 13;
-  random_state ^= random_state >> 17;
-  random_state ^= random_state << 5;
-  return random_state % n;
-}
 
 // Puts food on a random free square. There must be one.
 static void place_food(void) {
@@ -189,8 +159,7 @@ static bool play(void) {
 void snake_play(void) {
   vga_clear(); // also sets the scroll position to 0, which set() and show_status() rely on
   do {
-    // The time of a key press is random enough for where the food goes.
-    random_state = TIMER_MS | 1;
+    random_start();
     if (!play()) break;
     if (length == SQUARES) {
       sound_start(1320, 400);
@@ -204,6 +173,5 @@ void snake_play(void) {
     }
     if (key == 0x1b) break;
   } while (true);
-  sound_left = 0;
-  AUDIO_DATA = 0x80;
+  sound_stop();
 }
