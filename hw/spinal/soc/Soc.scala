@@ -35,6 +35,7 @@ case class Soc(
     val halted = out Bool ()
     val uart = master(Uart())
     val audioPwm = out Bool ()
+    val vga = master(VgaPins())
   }
 
   val core = coreKind.build()
@@ -58,6 +59,13 @@ case class Soc(
   audio.io.samples << memoryMap.io.audio
   memoryMap.io.audioFree := audio.io.free
   io.audioPwm := audio.io.pwm
+
+  // And so does the VGA display: the last screen stays. Its pixel clock is the SoC clock, which must
+  // therefore be 25 MHz on the board.
+  val vga = VgaText()
+  vga.io.write << memoryMap.io.vgaText
+  vga.io.scroll := memoryMap.io.vgaScroll
+  io.vga <> vga.io.vga
 
   val halted = Reg(Bool()) init False
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {

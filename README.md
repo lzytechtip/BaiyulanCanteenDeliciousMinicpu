@@ -32,7 +32,7 @@
 
 - **Core**：只管执行指令，对外只有取指和读写数据两组接口，不知道板子上有什么。
 - **SoC**：把 Core、存储器和外设接起来。地址译码按地址把读写分给各个部件，外设都是**内存映射**（MMIO）的：程序往 LED 的地址 `sw` 就能点灯，从开关的地址 `lw` 就能读开关。
-- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及；流水线核暂时也跑 25 MHz），把开关和按键同步进来，扫描数码管，接引脚（包括通往电脑的 USB 串口）。
+- **BoardTop**：和 `FibTop` 同一个角色，只管板子上的事：用 MMCM 把 100 MHz 降到 25 MHz（单周期 CPU 一拍要做完一整条指令，100 MHz 来不及；流水线核暂时也跑 25 MHz），把开关和按键同步进来，扫描数码管，接引脚（包括通往电脑的 USB 串口和 VGA 接口）。
 
 SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 的 `CoreKind`），三种核端口相同，SoC 其余部分不随之改变：
 
@@ -109,6 +109,8 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F814` | 按键：只读，低 5 位是 `btn[4:0]`，第 i 位是按键 S*i*，按住时为 1。其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F818` | 音频数据：`sw` 把写入值的低 8 位作为一个采样放进音频 FIFO；读出 0 |
 | 数据（`dbus`） | `0xFFFF_F81C` | 音频空位：只读，音频 FIFO 还能放多少个采样，0 表示满了 |
+| 数据（`dbus`） | `0xFFFF_F820` | VGA 滚动：低 5 位是屏幕最上面一行显示字符内存的第几行，可读回，其余位为 0 |
+| 数据（`dbus`） | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB：只写，读出 0。初值全为 0（黑屏） |
 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
 - 取指超出 IMEM 得到 0。
@@ -120,7 +122,8 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `0x0000_0000`–`0x0000_03FF` | Boot ROM，1 KB：启动代码（[sw/boot/boot.S](sw/boot/boot.S)），目前只有一条跳到 RAM 起始地址的 `jal`。以后放 bootloader | ✓ | ✓ | 忽略 |
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
-| `0xFFFF_F800`–`0xFFFF_F81C` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位只读） |
+| `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB，和哈佛布局相同 | 0 | 0 | ✓ |
+| `0xFFFF_F800`–`0xFFFF_F820` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
@@ -128,7 +131,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两种布局共同的规则：
 
-- 外设放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位。`0xFFFF_F820`–`0xFFFF_FFFF` 留给以后的外设。
+- 外设寄存器放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位，`-2016(x0)` 是 VGA 滚动。`0xFFFF_F824`–`0xFFFF_FFFF` 留给以后的外设。VGA 字符内存离得远，要先 `lui x5, 0xFFFF0`。
 - 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
 - 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
@@ -147,6 +150,14 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - 采样是 8 位无符号数，`0x80` 是中点（静音），每秒 8000 个。硬件从 512 个采样深的 FIFO（约 64 ms）里按这个节奏取，程序不用自己计时，只要先查音频空位不为 0，再往音频数据 `sw` 一个采样。FIFO 满时写入的采样直接丢掉。
   - PWM 一个周期 256 拍（25 MHz 下约 98 kHz），高电平的拍数就是采样值。新采样只在一个 PWM 周期结束时换上。
   - FIFO 空了，声音就停在最后一个采样上，不会爆音；这段时间也不会补回来。上电时是 `0x80`。
+- **VGA**（[VgaText.scala](hw/spinal/soc/VgaText.scala)）：文字显示，640×480、60 Hz，一屏 80 列 × 30 行，每个字符 8×16 像素。程序只要把字符写进字符内存，硬件不停地把它画到屏幕上。
+  - 字符内存是 32 行 × 128 列的格子，每格 2 字节。第 `row` 行第 `col` 列的地址是 `0xFFFF_0000 + row * 256 + col * 2`，只用移位就能算。屏幕只显示第 0–79 列，右边的 48 列永远看不到。
+  - 一个格子和 IBM PC 的文字模式一样：第 7–0 位是字符，第 11–8 位是字的颜色，第 15–12 位是背景色。例如 `0x1F41` 是蓝底白字的 `A`。用 `sh` 写一格，`sw` 一次写相邻两格，`sb` 只改字符或只改颜色。注意初值的颜色是黑底黑字，只写字符是看不见的。
+  - 16 种颜色：0 黑、1 蓝、2 绿、3 青、4 红、5 品红、6 棕、7 浅灰，8–15 依次是深灰、浅蓝、浅绿、浅青、浅红、浅品红、黄、白。
+  - 字符集是 code page 437：`0x20`–`0x7E` 是 ASCII，其余是制表符、方块、希腊字母等。字模在 [VgaFont.scala](hw/spinal/soc/VgaFont.scala)，来自 u_vga16 字体，许可证写在文件开头。
+  - 滚屏：屏幕第 *i* 行显示字符内存的第 (滚动值 + *i*) mod 32 行。滚动值加 1，整屏就上移一行，不用搬数据。30 行在屏幕上，2 行在屏幕外，所以可以先把要进来的那一行清空再滚。滚动值每帧只在画面开始前取一次，画面不会上下错开。
+  - 字符内存用 BRAM，它晚一拍才出数据，达不到 `dbus`“当拍有效”的要求，所以 CPU 只能写、不能读。要读屏幕内容的程序自己在 RAM 里留一份。
+  - 像素时钟就是 SoC 的 25 MHz（标准是 25.175 MHz，慢 0.7%，约 59.5 Hz，显示器能接受）。以后 SoC 换频率，VGA 要另外给一个 25 MHz 时钟。
 
 #### 程序和链接脚本
 
@@ -163,7 +174,8 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 - C 程序（`sw/c/`）和 C 运行时（`sw/crt/`）一起编译、链接，标准库是 picolibc：
   - `crt0.S` 是启动代码：设栈指针 `sp`、线程指针 `tp`（picolibc 把 `errno` 放在线程局部存储里），把 `.tbss`、`.bss` 清零，再调用 `main`。`main` 返回或调用 `exit()` 后停在停机字上，返回值在 `x10`。
   - `board.c` 把串口接成 `stdin`、`stdout`、`stderr`：`printf` 往串口发，`getchar` 从串口收；输出的 `\n` 变成 `\r\n`，串口终端才会换行。
-  - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS` 等），C 程序 `#include "board.h"` 后直接读写。
+  - `vga.c` 把屏幕当终端用：`vga_putc`、`vga_color`、`vga_clear`，或者 `fprintf(vga, ...)`，写满一屏自动往上滚。`printf` 仍然走串口。
+  - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS`、`VGA_TEXT` 等），C 程序 `#include "board.h"` 后直接读写。
   - 只有 RV32I，乘除法由编译器换成 libgcc 的函数调用（`__mulsi3`、`__divsi3` 等），比硬件慢得多。
   - `printf`/`scanf` 用 picolibc 的整数版：支持 `%d %u %x %c %s` 等，不支持 `%f`。默认版能打印浮点，但要多占约 12 KB。
 - 改了 `romBytes`、`ramBytes`，要同时改链接脚本开头的 `__rom_size`、`__ram_size`。
@@ -192,7 +204,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
 | B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader 待做 |
-| B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | 🍰 |
+| B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；其余待做 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
 
 ### 汇合点
@@ -248,10 +260,12 @@ hw/
 │   │   ├── MemoryLayout.scala       选存储器布局（MemoryLayout），两种布局共用的端口
 │   │   ├── MemoryMap.scala          哈佛布局：IMEM、DMEM、地址译码
 │   │   ├── UnifiedMemoryMap.scala   统一布局：Boot ROM、双端口 RAM、地址译码
-│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键/音频寄存器，两种布局共用
+│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键/音频/VGA 寄存器，两种布局共用
 │   │   ├── UartPort.scala           串口：SpinalHDL 的 UartCtrl 加收发 FIFO
 │   │   ├── AudioPwm.scala           音频：采样 FIFO、8 kHz 采样节拍、PWM 输出
-│   │   ├── Soc.scala                Core + 存储器 + 串口 + 音频 + 停机，CoreKind 选核
+│   │   ├── VgaText.scala            VGA 文字显示：时序、字符内存、取字模、上色
+│   │   ├── VgaFont.scala            8×16 点阵字模，256 个字符
+│   │   ├── Soc.scala                Core + 存储器 + 串口 + 音频 + VGA + 停机，CoreKind 选核
 │   │   ├── SevenSegment.scala       数码管扫描
 │   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关按键同步、引脚
 │   │   └── sim/
@@ -266,9 +280,13 @@ hw/
 │   │       ├── AudioPwmSim.scala        音频仿真：逐拍比对模型，从引脚量脉宽还原出采样
 │   │       ├── AudioPwmModel.scala      AudioPwm 的逐拍参考模型
 │   │       ├── AudioStreams.scala       两个 MemoryMapSim 共用的音频寄存器检查
+│   │       ├── VgaTextSim.scala         VGA 仿真：每拍检查同步时序，每个像素比对模型
+│   │       ├── VgaTextModel.scala       字符内存和画面的参考模型
+│   │       ├── VgaMonitor.scala         仿真里的显示器：只看引脚，取出画面、认出文字、存成 PNG
+│   │       ├── VgaStreams.scala         两个 MemoryMapSim 共用的 VGA 寄存器和字符内存检查
 │   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/ 和 sw/c/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
-│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显、按键和音频的结果
+│   │       └── BoardTopSim.scala        板级仿真：从引脚上看斐波那契、串口回显、按键、音频和 VGA 的结果
 │   ├── fibcalculator/        热身项目：斐波那契计算器
 │   │   ├── FibCalculator.scala      计算器本体
 │   │   ├── FibTop.scala             EGo1 板级顶层（开关、LED、数码管）
@@ -302,8 +320,9 @@ sw/                           跑在 miniCPU 上的程序
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
-├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）
-├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、board.h（外设寄存器）
+├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）、vga.c（屏幕：颜色、字符表、终端）
+├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、vga.c（屏幕当终端）、
+│                             board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
 reference/
 ├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
@@ -354,6 +373,7 @@ sbt "soc/runMain soc.UnifiedMemoryMapSim"     # 统一布局的 Boot ROM、RAM �
 sbt "soc/runMain soc.SevenSegmentSim"         # 数码管扫描
 sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满、两个方向同时随机收发
 sbt "soc/runMain soc.AudioPwmSim"             # 音频：逐拍比对模型，从引脚的脉宽检查放出的采样和顺序
+sbt "soc/runMain soc.VgaTextSim"              # VGA：每拍检查同步时序，整幅画面逐像素比对模型，滚屏
 sbt "soc/runMain soc.SocSim"                  # SoC 跑 led_halt：停机后 CPU 冻住，输出保持（三种核各一遍）；
                                               #   统一布局跑 sw/unified/ 和 sw/c/ 里带 expect: 的程序（rv32i 核）
 sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同开关，从引脚上读出数码管和 LED；
@@ -362,7 +382,10 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   跑 tone：从音频引脚的脉宽还原出锯齿波的采样；
                                               #   跑 play：模拟电脑按请求送 600 个采样，检查音频引脚按顺序全部放出
                                               #   （三种核各一遍；rv32i 核再测一遍电脑晚开、板子超时重新请求）；
-                                              #   统一布局跑 fib_table（rv32i 核）
+                                              #   统一布局跑 fib_table 和 C 程序 vga（rv32i 核）：从 VGA 引脚认出屏幕上的
+                                              #   字，再从串口打字直到滚屏，画面存成 simWorkspace/BoardTop/vga*.png
+                                              #   可以加参数只跑一部分：single、pipeline、rv32i、unified，
+                                              #   工作目录变成 simWorkspace/parts_<参数>/，几部分可以同时跑
 ```
 
 统一布局的 `SocSim` 每一拍都拿参考模型 `UnifiedMemoryMapModel` 比对取指、读写，并检查每条执行完的指令就是它所在地址此刻存着的字，所以 CPU 执行了被 `sw` 改写之前的旧指令会直接报错。程序发给串口的字节都记下来。停机后再核对 `expect:` 行（包括串口输出）和整个 RAM。
@@ -422,6 +445,8 @@ int main(void) {
 - `sw/c/hello.c` 是完整的例子：`printf`、有符号乘除法、`.rodata`/`.data`/`.bss`、递归和 `errno` 都用到了。
 - 只编译不仿真：`make -C sw build/c/hello.hex`，反汇编（夹着 C 源码）在 `sw/build/c/hello.dump`。
 
+- 往屏幕上显示用 `fprintf(vga, "...")`，`sw/c/vga.c` 是例子。`SocSim` 不检查屏幕内容，屏幕由 `BoardTopSim` 检查。
+
 ### 生成 Verilog
 
 ```sh
@@ -435,6 +460,7 @@ sbt "soc/runMain soc.BoardTopVerilog single"        # 换核：single、pipeline
 sbt "soc/runMain soc.BoardTopVerilog unified"       # 统一布局，RAM 里装 sw/unified/fib_table.S
 sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换程序：程序要在 sw/unified/ 或 sw/c/ 里
 sbt "soc/runMain soc.BoardTopVerilog c/hello unified"        # C 程序，见下面"板上操作（hello 程序：C）"
+sbt "soc/runMain soc.BoardTopVerilog c/vga unified"          # VGA 屏幕，见下面"板上操作（vga 程序）"
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 
@@ -550,6 +576,25 @@ hex: beef 00C0FFEE neg: -42
 | 8 位数码管 | 一共收到了多少个采样，十六进制（每秒增加 8000 = `0x1F40`） |
 
 脚本提示"2 秒没有收到板子的请求"时，先看板子上下载的是不是 `play` 程序，再检查串口号。数码管的数字在增加但没有声音，检查音频线和音量。
+
+### 板上操作（vga 程序）
+
+用 `c/vga unified` 生成 Verilog 再综合、下载。用 VGA 线把显示器接到板子的 VGA 口；显示器要在菜单里选 VGA（模拟）输入。
+
+屏幕上应该看到：
+
+| 位置 | 内容 |
+|---|---|
+| 最上面一行 | 蓝底白字的标题，蓝条从屏幕最左到最右 |
+| 左边 16 行 | 16 种颜色的色条，旁边写着颜色的名字 |
+| 右边 16 行 | 256 个字符的字符表 |
+| 下面 | `> ` 提示符。用串口终端（设置和 echo 程序相同）打字，字会以绿色出现在屏幕上；按回车换行，打满一屏后往上滚 |
+
+数码管显示一共收到了多少个字节。
+
+色条用来检查接线：色条的颜色和旁边的名字对不上，是红绿蓝接混了；浅灰（7）看起来比深灰（8）还暗，是同一种颜色的 4 根线高低位接反了。
+
+没有画面时，先看显示器提示什么：提示“无信号”，检查线、输入选择和约束里的 `vga_hs`、`vga_vs`；提示“超出范围”，检查时钟是不是 25 MHz。画面左右偏一点，用显示器的“自动调整”。 用转接器接 HDMI 显示器时，要买“VGA 转 HDMI”（VGA 输入、HDMI 输出，带 USB 供电），常见的“HDMI 转 VGA”方向相反，用不了。
 
 ## 热身项目：斐波那契计算器
 

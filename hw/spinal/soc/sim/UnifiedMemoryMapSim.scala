@@ -16,6 +16,7 @@ import scala.util.Random
 //   - the UART registers work on the streams to the UART (see UartStreams)
 //   - the button register reads the buttons and ignores stores
 //   - the audio registers work on the stream to the audio output (see AudioStreams)
+//   - the VGA scroll register and the stores to the VGA text memory reach the display (see VgaStreams)
 // Runs once with the default sizes and once with other sizes, to check the size parameters.
 object UnifiedMemoryMapSim extends App {
   import UnifiedMemoryMap._
@@ -111,6 +112,7 @@ object UnifiedMemoryMapSim extends App {
         assert(dut.io.seg.toLong == model.seg, f"$where: seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
         UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         AudioStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
+        VgaStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"$where: at 0x$addr%08x")
         cd.waitSampling()
         if (write) model.write(addr, data, mask)
         (inst, rdata)
@@ -177,6 +179,7 @@ object UnifiedMemoryMapSim extends App {
       btn = 0x15
       write(ledAddr, 0x0000beefL)
       write(segAddr, 0xb11924e1L)
+      write(vgaScrollAddr, 0x13)
       for (a <- Peripherals.all) {
         val (fetched, loaded) = cycle(a, a, uart = UartView(rx = Some(0x42)))
         assert(fetched == 0, f"$where: a fetch at the peripheral register 0x$a%08x read 0x$fetched%08x")
@@ -195,6 +198,8 @@ object UnifiedMemoryMapSim extends App {
       }
       UartStreams.directed((addr, write, data, mask, uart) => cycle(0, addr, write, data, mask, uart)._2)
       AudioStreams.directed((addr, write, data, mask, free) => cycle(0, addr, write, data, mask, audioFree = free)._2)
+      VgaStreams.directed((addr, write, data, mask) => cycle(0, addr, write, data, mask)._2)
+      assert(same(vgaTextBase) == 0, s"$where: the VGA text memory does not read 0")
 
       // 5. Unmapped addresses read 0 on both buses and ignore stores.
       val unmapped = Seq(
@@ -205,7 +210,8 @@ object UnifiedMemoryMapSim extends App {
         0x7ffffffcL,
         0x80000000L,
         0xfffff7fcL,
-        0xfffff820L,
+        0xffff2000L,
+        0xfffff824L,
         0xfffffffcL
       )
       for (a <- unmapped) {
@@ -214,12 +220,13 @@ object UnifiedMemoryMapSim extends App {
       }
 
       // 6. Random accesses over the whole map, both buses; now and then both on one address.
-      def randomAddr(): Long = simRandom.nextInt(12) match {
+      def randomAddr(): Long = simRandom.nextInt(13) match {
         case 0 | 1                 => simRandom.nextInt(romWords) * 4L
         case 2 | 3 | 4 | 5 | 6 | 7 => ramBase + simRandom.nextInt(ramWords) * 4L
         case 8                     => Peripherals.all(simRandom.nextInt(Peripherals.all.size))
         case 9                     => 0xfffff800L + 4 * simRandom.nextInt(512) // peripheral page
         case 10                    => ramEnd + simRandom.nextInt(64) * 4L // just past the RAM
+        case 11                    => VgaStreams.randomTextAddr()
         case _                     => simRandom.nextLong() & 0xfffffffcL
       }
       for (_ <- 0 until 20000) {

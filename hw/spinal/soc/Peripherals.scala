@@ -19,12 +19,20 @@ import spinal.lib._
 //   0xFFFF_F818  audio data: a store puts its low byte (byte lane 0) into the audio FIFO as one
 //                sample (unsigned, 0x80 = silence); see AudioPwm. Reads 0.
 //   0xFFFF_F81C  audio free: read only, how many more samples the audio FIFO can take (0 = full).
+//   0xFFFF_F820  VGA scroll: the low 5 bits are the row of the VGA text memory shown at the top of
+//                the screen; reads back those 5 bits. See VgaText.
+//
+// and one memory, 8 KB:
+//
+//   0xFFFF_0000-0xFFFF_1FFF  VGA text memory: write only, reads 0. 32 rows of 128 cells, 2 bytes per
+//                cell: cell (row, column) is at 0xFFFF_0000 + row * 256 + column * 2. See VgaText.
 //
 // Each register is the aligned word at its address. Stores honour the byte mask, so byte stores
 // (sb, sh) work too. `rdata` is what a load at dbus.addr reads from these registers: 0 when the
 // address is none of them, so the memory map can let its memories override it.
 //
-// The UART and the audio output (UartPort and AudioPwm, in Soc) are outside the memory map. The
+// The UART, the audio output and the VGA display (UartPort, AudioPwm and VgaText, in Soc) are outside
+// the memory map. The
 // registers reach the UART through two byte streams:
 //   uartTx  out: a store to the data register with byte 0 enabled offers wdata(7:0). It is sent
 //           if txReady; otherwise it is lost. So a program checks txReady first.
@@ -36,6 +44,8 @@ import spinal.lib._
 //   audio      out: a store to the audio data register with byte 0 enabled offers wdata(7:0). It is
 //              taken if the FIFO has room; otherwise it is lost. So a program checks audioFree first.
 //   audioFree  in:  read through the audio free register.
+// and the VGA display through the write port of its text memory and the scroll register:
+//   vgaText    out: a store to the text memory, with its byte mask. Always taken.
 class Peripherals(
     dbus: DBus,
     sw: Bits,
@@ -43,7 +53,8 @@ class Peripherals(
     uartTx: Stream[Bits],
     uartRx: Stream[Bits],
     audio: Stream[Bits],
-    audioFree: UInt
+    audioFree: UInt,
+    vgaText: Flow[VgaTextWrite]
 ) extends Area {
   import Peripherals._
 
@@ -55,9 +66,13 @@ class Peripherals(
   val hitBtn = isWord(dbus.addr, btnAddr)
   val hitAudioData = isWord(dbus.addr, audioDataAddr)
   val hitAudioFree = isWord(dbus.addr, audioFreeAddr)
+  val hitVgaScroll = isWord(dbus.addr, vgaScrollAddr)
+  private val vgaTextBits = log2Up(VgaText.textBytes)
+  val hitVgaText = dbus.addr(31 downto vgaTextBits) === U(vgaTextBase >> vgaTextBits, (32 - vgaTextBits) bits)
 
   val led = Reg(Bits(16 bits)) init 0
   val seg = Reg(Bits(32 bits)) init 0
+  val vgaScroll = Reg(UInt(VgaText.rowBits bits)) init 0
 
   private def store(reg: Bits, hit: Bool): Unit =
     for (i <- 0 until reg.getWidth / 8) {
@@ -67,6 +82,9 @@ class Peripherals(
     }
   store(led, hitLed)
   store(seg, hitSeg)
+  when(dbus.write && hitVgaScroll && dbus.wmask(0)) {
+    vgaScroll := dbus.wdata(vgaScroll.bitsRange).asUInt
+  }
 
   uartTx.valid := dbus.write && hitUartData && dbus.wmask(0)
   uartTx.payload := dbus.wdata(7 downto 0)
@@ -74,6 +92,11 @@ class Peripherals(
 
   audio.valid := dbus.write && hitAudioData && dbus.wmask(0)
   audio.payload := dbus.wdata(7 downto 0)
+
+  vgaText.valid := dbus.write && hitVgaText
+  vgaText.address := dbus.addr(vgaTextBits - 1 downto 2)
+  vgaText.data := dbus.wdata
+  vgaText.mask := dbus.wmask
 
   val uartStatus = B(0, 30 bits) ## uartTx.ready ## uartRx.valid
 
@@ -86,6 +109,7 @@ class Peripherals(
   when(hitUartStatus) { rdata := uartStatus }
   when(hitBtn) { rdata := btn.resized }
   when(hitAudioFree) { rdata := audioFree.asBits.resized }
+  when(hitVgaScroll) { rdata := vgaScroll.asBits.resized }
 }
 
 object Peripherals {
@@ -97,13 +121,27 @@ object Peripherals {
   val btnAddr = 0xfffff814L
   val audioDataAddr = 0xfffff818L
   val audioFreeAddr = 0xfffff81cL
+  val vgaScrollAddr = 0xfffff820L
+
+  // The VGA text memory, VgaText.textBytes long.
+  val vgaTextBase = 0xffff0000L
 
   // Bits of the UART status register.
   val rxValidBit = 0
   val txReadyBit = 1
 
-  val all: Seq[Long] =
-    Seq(ledAddr, swAddr, segAddr, uartDataAddr, uartStatusAddr, btnAddr, audioDataAddr, audioFreeAddr)
+  // The registers (without the text memory).
+  val all: Seq[Long] = Seq(
+    ledAddr,
+    swAddr,
+    segAddr,
+    uartDataAddr,
+    uartStatusAddr,
+    btnAddr,
+    audioDataAddr,
+    audioFreeAddr,
+    vgaScrollAddr
+  )
 
   // Whether addr is in the aligned word at `base`.
   def isWord(addr: UInt, base: Long): Bool = addr(31 downto 2) === U(base >> 2, 30 bits)

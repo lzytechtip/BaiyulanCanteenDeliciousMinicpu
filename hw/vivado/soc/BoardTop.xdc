@@ -13,6 +13,11 @@
 ##   uart_txd   PC_Uart_txd
 ##   audio_pwm  audio_pwm_o
 ##   audio_sd   audio_sd_o
+##   vga_hs     vga_hs_pin
+##   vga_vs     vga_vs_pin
+##   vga_r[i]   vga_data_pin[i]
+##   vga_g[i]   vga_data_pin[4+i]
+##   vga_b[i]   vga_data_pin[8+i]
 
 ## 100 MHz oscillator. Only this clock is declared: Vivado derives the 25 MHz MMCM output clock
 ## (the one the SoC runs on) from it by itself.
@@ -95,11 +100,30 @@ set_property -dict {PACKAGE_PIN T4 IOSTANDARD LVCMOS33} [get_ports uart_txd]
 set_property -dict {PACKAGE_PIN T1 IOSTANDARD LVCMOS33} [get_ports audio_pwm]
 set_property -dict {PACKAGE_PIN M6 IOSTANDARD LVCMOS33} [get_ports audio_sd]
 
-## Switches, buttons, LEDs, display, UART and audio are slow IO: no timing requirement on them.
+## VGA connector <- the text display (0xFFFF_0000, 0xFFFF_F820). Bit 3 of each colour is the most
+## significant. Which pins are red, green and blue is in the user manual, section 7 (VGA_R0 = F5,
+## VGA_G0 = B6, VGA_B0 = C7); the official constraints only number them.
+set_property -dict {PACKAGE_PIN D7 IOSTANDARD LVCMOS33} [get_ports vga_hs]
+set_property -dict {PACKAGE_PIN C4 IOSTANDARD LVCMOS33} [get_ports vga_vs]
+set_property -dict {PACKAGE_PIN F5 IOSTANDARD LVCMOS33} [get_ports {vga_r[0]}]
+set_property -dict {PACKAGE_PIN C6 IOSTANDARD LVCMOS33} [get_ports {vga_r[1]}]
+set_property -dict {PACKAGE_PIN C5 IOSTANDARD LVCMOS33} [get_ports {vga_r[2]}]
+set_property -dict {PACKAGE_PIN B7 IOSTANDARD LVCMOS33} [get_ports {vga_r[3]}]
+set_property -dict {PACKAGE_PIN B6 IOSTANDARD LVCMOS33} [get_ports {vga_g[0]}]
+set_property -dict {PACKAGE_PIN A6 IOSTANDARD LVCMOS33} [get_ports {vga_g[1]}]
+set_property -dict {PACKAGE_PIN A5 IOSTANDARD LVCMOS33} [get_ports {vga_g[2]}]
+set_property -dict {PACKAGE_PIN D8 IOSTANDARD LVCMOS33} [get_ports {vga_g[3]}]
+set_property -dict {PACKAGE_PIN C7 IOSTANDARD LVCMOS33} [get_ports {vga_b[0]}]
+set_property -dict {PACKAGE_PIN E6 IOSTANDARD LVCMOS33} [get_ports {vga_b[1]}]
+set_property -dict {PACKAGE_PIN E5 IOSTANDARD LVCMOS33} [get_ports {vga_b[2]}]
+set_property -dict {PACKAGE_PIN E7 IOSTANDARD LVCMOS33} [get_ports {vga_b[3]}]
+
+## Switches, buttons, LEDs, display, UART, audio and VGA are slow IO: no timing requirement on them.
 ## (The switches, the buttons and uart_rxd go through a two flip-flop synchronizer; the outputs come straight
-## from registers. At 115200 baud one bit lasts 216 clock cycles.)
+## from registers. At 115200 baud one bit lasts 216 clock cycles. One VGA pixel
+## lasts 40 ns and all VGA pins come from registers, so a few ns between them do not show.)
 set_false_path -from [get_ports {sw[*] btn[*] uart_rxd}]
-set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd audio_pwm audio_sd}]
+set_false_path -to [get_ports {led[*] seg0[*] seg1[*] an[*] uart_txd audio_pwm audio_sd vga_*}]
 
 ## Configuration bank is 3.3 V
 set_property CFGBVS VCCO [current_design]

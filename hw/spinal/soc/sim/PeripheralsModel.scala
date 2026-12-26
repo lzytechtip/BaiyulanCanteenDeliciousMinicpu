@@ -1,16 +1,18 @@
 package soc
 
-// Reference model of Peripherals: the LED, switch, display, UART, button and audio registers, in
-// plain Scala. Words are Longs holding unsigned 32-bit values.
+// Reference model of Peripherals: the LED, switch, display, UART, button, audio and VGA
+// registers, in plain Scala. Words are Longs holding unsigned 32-bit values.
 //
 // The UART and the audio output behind the registers are not modelled here: each cycle the caller
 // says what their streams show (UartView, audioFree), and the model says what the registers do with
-// them (uartTx, uartRxReady, audioSample).
+// them (uartTx, uartRxReady, audioSample). The same goes for the VGA text memory (vgaTextWrite), which
+// VgaTextModel models.
 class PeripheralsModel {
   import Peripherals._
 
   var led: Long = 0 // 16 bits
   var seg: Long = 0 // 32 bits
+  var vgaScroll: Int = 0 // 5 bits
 
   private def isWord(addr: Long, base: Long): Boolean = (addr >>> 2) == (base >>> 2)
 
@@ -27,12 +29,14 @@ class PeripheralsModel {
     else if (isWord(addr, uartStatusAddr)) uart.status
     else if (isWord(addr, btnAddr)) btn & 0x1fL
     else if (isWord(addr, audioFreeAddr)) audioFree.toLong
+    else if (isWord(addr, vgaScrollAddr)) vgaScroll.toLong
     else 0
 
   // Store at the clock edge, byte i written when bit i of mask is set; ignored elsewhere.
   def write(addr: Long, data: Long, mask: Int): Unit =
     if (isWord(addr, ledAddr)) led = PeripheralsModel.merge(led, data, mask, 2)
     else if (isWord(addr, segAddr)) seg = PeripheralsModel.merge(seg, data, mask, 4)
+    else if (isWord(addr, vgaScrollAddr)) vgaScroll = PeripheralsModel.merge(vgaScroll, data, mask, 1).toInt & 0x1f
 
   // The byte a cycle offers to send (uartTx.valid and uartTx.payload): a store to the UART data
   // register with byte 0 enabled. Whether it is taken depends on txReady.
@@ -46,6 +50,11 @@ class PeripheralsModel {
   // data register with byte 0 enabled. Whether it is taken depends on the room in the FIFO.
   def audioSample(addr: Long, write: Boolean, data: Long, mask: Int): Option[Int] =
     if (write && isWord(addr, audioDataAddr) && (mask & 1) == 1) Some((data & 0xff).toInt) else None
+
+  // What a cycle stores into the VGA text memory (vgaText): word index, data and byte mask.
+  def vgaTextWrite(addr: Long, write: Boolean, data: Long, mask: Int): Option[(Int, Long, Int)] =
+    if (write && addr >= vgaTextBase && addr < vgaTextBase + 8192) Some((((addr - vgaTextBase) / 4).toInt, data, mask))
+    else None
 }
 
 // What the UART's byte streams show the registers in one cycle: the received byte waiting to be

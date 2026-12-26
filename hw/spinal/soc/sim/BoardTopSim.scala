@@ -4,6 +4,7 @@ import minicpu.Program
 import spinal.core._
 import spinal.core.sim._
 
+import java.io.File
 import scala.collection.mutable
 
 // Runs programs on the whole board top level and watches only the pins, like a person at the
@@ -23,10 +24,24 @@ import scala.collection.mutable
 // All run once for every core the SoC can be built with (CoreKind.all), in the harvard layout.
 //   7. sw/unified/fib_table.S in the unified layout, on the rv32i core: the boot ROM jumps to the
 //      program in RAM, which looks fib(n) up in a .rodata table; the pins must show the same as in 1.
+//   8. sw/c/vga.c in the unified layout, on the rv32i core: VgaMonitor reads the screen off the VGA
+//      pins. First the colour bars and the character table, then what the PC types over the serial
+//      port, until the screen has scrolled. The pictures are saved as vga*.png in
+//      simWorkspace/BoardTop/ (simWorkspace/parts_unified/BoardTop/ when only that part runs).
+//
+// Arguments pick parts, so that they can run at the same time in several processes: a core's name for
+// 1 to 6 on that core (6b goes with rv32i), "unified" for 7 and 8. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
 object BoardTopSim extends App {
+  val partNames = CoreKind.all.map(_.name) :+ "unified"
+  val parts = if (args.isEmpty) partNames else args.toSeq
+  for (p <- parts) require(partNames.contains(p), s"unknown part $p, expected some of: ${partNames.mkString(", ")}")
+  // Processes that run at the same time must not share a workspace: SpinalHDL puts the generated
+  // Verilog in its tmp/ folder under names that repeat from process to process.
+  val workspace = if (args.isEmpty) "simWorkspace" else ("simWorkspace/parts" +: args.toSeq).mkString("_")
+
   val scanBits = 6
   val scanCycles = (1 << scanBits) + 4 // one full display scan, plus the output registers
   val maxCycles = 100000 // per check; fib(255) needs about 1300
@@ -48,17 +63,19 @@ object BoardTopSim extends App {
   assert(fib(47) == 0xb11924e1L)
 
   def compile(program: String, kind: CoreKind, layout: MemoryLayout = MemoryLayout.default) =
-    Config.sim.compile(
-      BoardTop(
-        Program.build(program),
-        kind,
-        layout,
-        useMmcm = false,
-        scanBits = scanBits,
-        uartDivider = uartDivider,
-        audioDivider = audioDivider
+    Config.sim
+      .workspacePath(workspace)
+      .compile(
+        BoardTop(
+          Program.build(program),
+          kind,
+          layout,
+          useMmcm = false,
+          scanBits = scanBits,
+          uartDivider = uartDivider,
+          audioDivider = audioDivider
+        )
       )
-    )
 
   // What a person sees on the board: (LEDs, display value, decimal points with bit 0 = rightmost).
   case class Seen(leds: Long, value: Long, dots: Int) {
@@ -189,7 +206,81 @@ object BoardTopSim extends App {
     println(s"$what: ${song.size} samples played in order, $seenRequests requests of 64")
   }
 
-  for (kind <- CoreKind.all) {
+  // vga.c: the screen it draws, then a terminal.
+  def checkVga(dut: BoardTop, what: String): Unit = {
+    val cd = ClockDomain(dut.io.clk)
+    dut.io.sw #= 0
+    dut.io.btn #= 0
+    dut.io.uart.rxd #= true
+    cd.forkStimulus(period = period)
+
+    val monitor = new VgaMonitor(dut.io.vga, cd)
+    def screen(name: String): Array[Int] = {
+      val picture = monitor.frame(s"$what, $name")
+      VgaMonitor.save(picture, new File(s"$workspace/BoardTop/$name.png"))
+      picture
+    }
+    // Compares screen lines; the message shows the first wrong one.
+    def checkLines(picture: Array[Int], first: Int, expected: Seq[String], name: String): Unit =
+      for ((line, i) <- VgaMonitor.text(picture).slice(first, first + expected.size).zip(expected).zipWithIndex)
+        assert(line._1 == line._2, s"$what, $name: line ${first + i} reads \"${line._1}\", expected \"${line._2}\"")
+
+    // The program needs less than one frame (420000 cycles) to draw the screen.
+    cd.waitSampling(400000)
+    val start = screen("vga")
+    val names = Seq(
+      "black",
+      "blue",
+      "green",
+      "cyan",
+      "red",
+      "magenta",
+      "brown",
+      "light gray",
+      "dark gray",
+      "light blue",
+      "light green",
+      "light cyan",
+      "light red",
+      "light magenta",
+      "yellow",
+      "white"
+    )
+    val title = " Baiyulan miniCPU: VGA text, 80 x 30 characters, 16 colors"
+    val prompt = Seq("", "Serial port, 115200 baud: what you type appears here.", ">")
+    checkLines(start, 0, Seq(title, ""), "start")
+    checkLines(start, 18, prompt ++ Seq.fill(9)(""), "start")
+    for ((name, i) <- names.zipWithIndex) {
+      val line = VgaMonitor.text(start)(2 + i)
+      assert(line.take(44).trim == f"$i%2d ${""}%10s $name".trim, s"$what: colour line $i reads \"$line\"")
+      // The bar: columns 4 to 13, all of it in the colour the name says.
+      for (y <- 0 until 16; x <- 0 until 80) {
+        val got = start(((2 + i) * 16 + y) * 640 + 32 + x)
+        assert(got == VgaTextModel.color(i), f"$what: the bar of $name has a pixel of colour 0x$got%03x")
+      }
+      // The character table: ASCII is in lines 2 to 7 of it.
+      if (i >= 2 && i < 8)
+        for (j <- 0 until 16 if i * 16 + j != 127)
+          assert(line.padTo(80, ' ')(44 + 2 * j) == (i * 16 + j).toChar, s"$what: character table, line $i: \"$line\"")
+    }
+
+    // Type 11 lines, which take 12 on the screen: only 10 are left, so it scrolls by 2. One line is longer than
+    // the screen is wide and goes on in the next; one has a typing error, corrected with Backspace.
+    val long = "0123456789" * 8
+    val typed = (1 to 8).map(i => s"line $i") ++ Seq("tezt\u007f\u007fst", long, "Hello, VGA!")
+    for (c <- typed.mkString("\r")) {
+      UartSerial.send(dut.io.uart.rxd, c, bitTime)
+      cd.waitSampling(1500) // the board gets a byte every 2160 cycles; here one takes 240
+    }
+    cd.waitSampling(3000)
+    val shown = (1 to 8).map(i => s"> line $i") ++
+      Seq("> test", "> " + long.take(78), long.drop(78), "> Hello, VGA!")
+    val all = VgaMonitor.text(start).take(20) ++ shown
+    checkLines(screen("vga_scrolled"), 0, all.takeRight(30), "after typing")
+    println(s"$what: colour bars, character table and ${typed.size} typed lines read off the VGA pins")
+  }
+
+  for (kind <- CoreKind.all if parts.contains(kind.name)) {
     // 1. Fibonacci.
     compile("programs/fib", kind).doSim(seed = 42) { dut =>
       checkFib(dut, s"${kind.name} core, fib")
@@ -282,16 +373,23 @@ object BoardTopSim extends App {
   }
 
   // 6b. The PC is not listening at first: the 8 requests that fill the FIFO's worth are lost.
-  compile("programs/play", CoreKind.PipelineRv32i).doSim(seed = 42) { dut =>
-    checkPlay(dut, ignore = 8, "rv32i core, play, PC late")
-    println("BoardTopSim play with a late PC passed on the rv32i core")
+  if (parts.contains(CoreKind.PipelineRv32i.name)) compile("programs/play", CoreKind.PipelineRv32i).doSim(seed = 42) {
+    dut =>
+      checkPlay(dut, ignore = 8, "rv32i core, play, PC late")
+      println("BoardTopSim play with a late PC passed on the rv32i core")
   }
 
   // 7. Fibonacci from a table, in the unified layout.
   val kind = CoreKind.PipelineRv32i
-  compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+  if (parts.contains("unified")) compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkFib(dut, s"unified layout, ${kind.name} core, fib_table")
     println(s"BoardTopSim fib_table passed in the unified layout on the ${kind.name} core")
+  }
+
+  // 8. The VGA screen.
+  if (parts.contains("unified")) compile("c/vga", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkVga(dut, s"unified layout, ${kind.name} core, vga")
+    println(s"BoardTopSim vga passed in the unified layout on the ${kind.name} core")
   }
 
   println("BoardTopSim passed")

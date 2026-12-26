@@ -12,8 +12,9 @@ import spinal.lib._
 //   0x0001_0000-0x0001_3FFF  RAM, 16 KiB: fetch, load and byte-masked store. Starts with the
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
-//   0xFFFF_F800-0xFFFF_F81C  LED, switch, display, UART, button and audio registers (see Peripherals): dbus
-//                            only, a fetch there reads 0
+//   0xFFFF_0000-0xFFFF_1FFF  VGA text memory, write only (see Peripherals and VgaText)
+//   0xFFFF_F800-0xFFFF_F820  LED, switch, display, UART, button, audio and VGA registers (see
+//                            Peripherals): dbus only, a fetch there reads 0
 //   Anything else reads as 0 on both buses, and stores to it are ignored.
 //
 // Reads are combinational on both buses and stores take effect at the next rising clock edge,
@@ -77,7 +78,8 @@ case class UnifiedMemoryMap(
     mask = io.dbus.wmask
   )
 
-  val peripherals = new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree)
+  val peripherals =
+    new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree, io.vgaText)
 
   io.dbus.rdata := peripherals.rdata
   when(hitRom) { io.dbus.rdata := rom.readAsync(romIndex(addr), writeFirst) }
@@ -85,6 +87,7 @@ case class UnifiedMemoryMap(
 
   io.led := peripherals.led
   io.seg := peripherals.seg
+  io.vgaScroll := peripherals.vgaScroll
 }
 
 object UnifiedMemoryMap {

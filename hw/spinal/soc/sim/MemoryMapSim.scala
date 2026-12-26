@@ -12,7 +12,7 @@ import scala.util.Random
 // side (how much room its FIFO has), and checks what the registers do with them.
 object MemoryMapSim extends App {
   import MemoryMap._
-  import Peripherals.{audioDataAddr, audioFreeAddr, btnAddr, uartDataAddr, uartStatusAddr}
+  import Peripherals.{audioDataAddr, audioFreeAddr, btnAddr, uartDataAddr, uartStatusAddr, vgaScrollAddr}
 
   // A random program almost filling the instruction memory, so every IMEM word gets checked
   // and the zero padding after the program too.
@@ -87,6 +87,7 @@ object MemoryMapSim extends App {
       assert(dut.io.seg.toLong == model.seg, f"seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
       UartStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
       AudioStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
+      VgaStreams.check(dut.io, model.peripherals, addr, write, data, mask, f"at 0x$addr%08x")
       cd.waitSampling()
       if (write) model.write(addr, data, mask)
       rdata
@@ -165,9 +166,12 @@ object MemoryMapSim extends App {
     // 6b. Audio registers (see AudioStreams.directed).
     AudioStreams.directed((addr, write, data, mask, free) => cycle(0, addr, write, data, mask, audioFree = free))
 
+    // 6c. VGA scroll register and text memory (see VgaStreams.directed).
+    VgaStreams.directed((addr, write, data, mask) => cycle(0, addr, write, data, mask))
+
     // 7. Unmapped addresses read 0 and ignore stores.
-    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffff7fcL, 0xfffff820L,
-      0xfffff824L, 0xfffffffcL)
+    val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffefffcL, 0xffff2000L,
+      0xfffff7fcL, 0xfffff824L, 0xfffffffcL)
     for (a <- unmapped) {
       write(a, 0xffffffffL)
       read(a)
@@ -177,7 +181,7 @@ object MemoryMapSim extends App {
 
     // 8. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses; the
     //    UART streams change at random too.
-    def randomAddr(): Long = simRandom.nextInt(15) match {
+    def randomAddr(): Long = simRandom.nextInt(17) match {
       case 0 | 1 | 2 | 3 | 4 => simRandom.nextInt(dmemWords) * 4L
       case 5                 => ledAddr
       case 6                 => swAddr
@@ -187,7 +191,9 @@ object MemoryMapSim extends App {
       case 10                => btnAddr
       case 11                => audioDataAddr
       case 12                => audioFreeAddr
-      case 13                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
+      case 13                => vgaScrollAddr
+      case 14                => VgaStreams.randomTextAddr()
+      case 15                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
       case _                 => simRandom.nextLong() & 0xfffffffcL
     }
     def randomPc(): Long =

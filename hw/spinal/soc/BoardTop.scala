@@ -24,13 +24,16 @@ import spinal.lib.com.uart.Uart
 //   audio_pwm  the audio jack, through the board's low-pass filter: 8-bit samples at 8000 per second
 //             as PWM <- the audio registers at 0xFFFF_F818 and 0xFFFF_F81C (see AudioPwm)
 //   audio_sd   the audio amplifier's enable: always 1, so the amplifier is on
+//   vga_hs, vga_vs, vga_r/g/b[3:0]  the VGA connector: 640 x 480 at 60 Hz, 80 x 30 characters
+//             <- the text memory at 0xFFFF_0000 and the scroll register at 0xFFFF_F820 (see VgaText)
 //
 // Clock: with the single-cycle core one cycle has to fit a whole instruction (fetch, register
 // read, ALU, data memory read, register write). That does not fit in the 10 ns of the 100 MHz
 // oscillator, so an MMCM makes 25 MHz (40 ns) from it, and the whole SoC, the display scan and the
 // switch and button synchronizers run on that one clock: there is no clock domain crossing inside. The
 // pipelined cores run on the same 25 MHz for now; whether they fit a faster clock is up to the
-// Vivado timing report.
+// Vivado timing report. 25 MHz is also the pixel clock of the VGA picture: with another SoC clock the
+// display would need a clock of its own.
 //
 // Reset: there is no reset button. FibTop relies on BOOT reset alone (registers start from their
 // init values when the FPGA is configured), but here that is not enough: the MMCM needs a while
@@ -78,6 +81,7 @@ case class BoardTop(
     val uart = master(Uart())
     val audio_pwm = out Bool ()
     val audio_sd = out Bool ()
+    val vga = master(VgaPins())
   }
   noIoPrefix()
 
@@ -135,6 +139,7 @@ case class BoardTop(
     io.uart <> soc.io.uart
     io.audio_pwm := soc.io.audioPwm
     io.audio_sd := True
+    io.vga <> soc.io.vga
 
     val display = SevenSegment(scanBits)
     display.io.value := soc.io.seg
