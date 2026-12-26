@@ -32,21 +32,32 @@ import scala.collection.mutable
 //      modifier keys and the keys without a character; the screen must show them. Saved as keyboard.png.
 //  10. sw/c/shell.c, likewise: types commands, right and wrong ones; checks the answers on the screen, the
 //      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
-//      and help; 10d uptime, sleep and beep against the clock and the audio pin. Saved as shell*.png.
+//      and help; 10d uptime, sleep and beep against the clock and the audio pin; 10e the game,
+//      steered to the food by what the screen shows. Saved as shell*.png and snake*.png.
 //  11. The bootloader, with the shell as the program in the bitstream: the PC sends a break and loads
 //      sw/c/hello.c (which halts), then sw/unified/fib_table.S, then the shell again, which must work as after
 //      power-up. The protocol itself, with everything that can go wrong, is checked in BootSim.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
-// 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color"
-// and "shell_time" (10, 10b, 10c, 10d) for 7 to 10, "boot" for 11. No arguments: everything.
+// 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color",
+// "shell_time" and "snake" (10, 10b, 10c, 10d, 10e) for 7 to 10, "boot" for 11. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
 object BoardTopSim extends App {
   val partNames =
     CoreKind.all
-      .map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color", "shell_time", "boot")
+      .map(_.name) ++ Seq(
+      "fib_table",
+      "vga",
+      "keyboard",
+      "shell",
+      "shell_edit",
+      "shell_color",
+      "shell_time",
+      "snake",
+      "boot"
+    )
   val parts = if (args.isEmpty) partNames else args.toSeq
   for (p <- parts) require(partNames.contains(p), s"unknown part $p, expected some of: ${partNames.mkString(", ")}")
   // Processes that run at the same time must not share a workspace: SpinalHDL puts the generated
@@ -75,7 +86,12 @@ object BoardTopSim extends App {
   }
   assert(fib(47) == 0xb11924e1L)
 
-  def compile(program: String, kind: CoreKind, layout: MemoryLayout = MemoryLayout.default) =
+  def compile(
+      program: String,
+      kind: CoreKind,
+      layout: MemoryLayout = MemoryLayout.default,
+      cyclesPerMs: Int = cyclesPerMs
+  ) =
     Config.sim
       .workspacePath(workspace)
       .compile(
@@ -490,7 +506,7 @@ object BoardTopSim extends App {
       s"$what: the text is not yellow on blue"
     )
     write("help\n")
-    sleep(80000L * period)
+    sleep(100000L * period)
     val names =
       Seq(
         "help",
@@ -507,6 +523,7 @@ object BoardTopSim extends App {
         "uptime",
         "sleep",
         "beep",
+        "snake",
         "keys",
         "Numbers:"
       )
@@ -586,6 +603,132 @@ object BoardTopSim extends App {
     command("sleep", "usage: sleep ms")
     checkScreen("shell_time", cursor = 2)
     println(s"$what: uptime, sleep and beep checked against the clock and the audio pin")
+  }
+
+  // The shell's game (sw/games/snake.c). Its time runs 10 times as fast as in the other parts: a step of the
+  // snake takes 15000 cycles at first, a picture up to 840000. So the game is paused for every picture.
+  val snakeCyclesPerMs = 100
+  def checkSnake(dut: BoardTop, what: String): Unit = {
+    val user = new ShellUser(dut, what)
+    import user._
+    val (up, down, left, right, space, esc) = (0x63, 0x60, 0x61, 0x6a, 0x29, 0x08)
+    val key = Map((0, -1) -> up, (0, 1) -> down, (-1, 0) -> left, (1, 0) -> right)
+    val (width, height) = (40, 29)
+
+    // What the screen shows: the status line, and the squares by colour.
+    case class Field(status: String, squares: Map[(Int, Int), Int]) {
+      def all(color: Int): Set[(Int, Int)] = squares.toSeq.collect { case (at, c) if c == color => at }.toSet
+      def one(color: Int, name: String): (Int, Int) = {
+        assert(all(color).size == 1, s"$what: ${all(color).size} squares of $name")
+        all(color).head
+      }
+      def head = one(14, "head")
+      def food = one(12, "food")
+      def body = all(2)
+    }
+    def field(name: String): Field = {
+      val picture = takePicture(monitor, name, what)
+      val squares = for (y <- 0 until height; x <- 0 until width) yield {
+        val pixels = for (py <- 0 until 16; px <- 0 until 16) yield picture(((y + 1) * 16 + py) * 640 + x * 16 + px)
+        assert(pixels.distinct.size == 1, s"$what, $name: square ($x, $y) has more than one colour")
+        val color = (0 until 16).indexWhere(VgaTextModel.color(_) == pixels.head)
+        val wall = x == 0 || x == width - 1 || y == 0 || y == height - 1
+        assert((color == 8) == wall, s"$what, $name: square ($x, $y) has colour $color")
+        (x, y) -> color
+      }
+      Field(VgaMonitor.text(picture).head, squares.toMap)
+    }
+    def checkStatus(f: Field, score: Int, best: Int, message: String): Unit = {
+      val start = s" Snake   Score $score   Best $best"
+      val expected = start + " " * (79 - start.length - message.length) + message
+      assert(f.status == expected, s"$what: the status reads \"${f.status}\", expected \"$expected\"")
+      assert(look(dut, cd).value == score, s"$what: the display does not show the score $score")
+    }
+    val paused = "Paused. Space: go on   Esc: leave"
+
+    // Goes on from a pause with an arrow key, and pauses again half a step after `steps` steps.
+    def go(direction: (Int, Int), steps: Int, stepMs: Int): Unit = {
+      val end = simTime() + ((steps + 0.5) * stepMs * snakeCyclesPerMs * period).toLong
+      keys(key(direction))
+      sleep(end - simTime())
+      keys(space)
+      sleep(20000L * period)
+    }
+
+    write("snake\n")
+    sleep(150000L * period)
+    var now = field("snake_start")
+    checkStatus(now, 0, 0, "Arrow keys: go   Space: pause   Esc: leave")
+    assert(now.head == (19, 14) && now.body == Set((16, 14), (17, 14), (18, 14)), s"$what: the snake starts at $now")
+
+    // To the food, twice: first up or down, then left or right. Straight back is not possible, so then a step to
+    // the side comes first. The snake has not moved while it waited, and ends where it was sent.
+    var direction = (1, 0)
+    for (score <- 0 until 2) {
+      val stepMs = 150 - 2 * score
+      val food = now.food
+      while (now.head != food) {
+        val (dx, dy) = (food._1 - now.head._1, food._2 - now.head._2)
+        val (wanted, steps) =
+          if (dy != 0) ((0, Integer.signum(dy)), math.abs(dy)) else ((Integer.signum(dx), 0), math.abs(dx))
+        val back = wanted == (-direction._1, -direction._2)
+        // To the side where there is more room.
+        val side =
+          if (direction._1 != 0) (0, if (now.head._2 < height / 2) 1 else -1)
+          else (if (now.head._1 < width / 2) 1 else -1, 0)
+        val (to, n) = if (back) (side, 1) else (wanted, steps)
+        val from = now.head
+        go(to, n, stepMs)
+        direction = to
+        if ((from._1 + n * to._1, from._2 + n * to._2) == food) {
+          // The sound goes on during the pause: a square wave.
+          val levels = audioLevels(dut, cd, 6, maxCycles = 100000)
+          assert(levels.tail.toSet == Set(0xa0, 0x60), s"$what: after the food the audio pin plays $levels")
+        }
+        now = field(s"snake_${score + 1}")
+        assert(now.head == (from._1 + n * to._1, from._2 + n * to._2), s"$what: $n steps $to from $from to ${now.head}")
+      }
+      checkStatus(now, score + 1, score + 1, paused)
+      assert(now.body.size == 4 + score, s"$what: ${now.body.size} body squares after food ${score + 1}")
+      assert(now.food != food, s"$what: the food is still at $food")
+    }
+    println(s"$what: steered to the food twice")
+
+    // Into the wall. It has nothing in its way but perhaps food, which would only change the score: turn off then.
+    val food = now.food
+    val ahead = Seq((0, -1), (0, 1), (-1, 0), (1, 0)).filter { d =>
+      d != (-direction._1, -direction._2) &&
+      !(if (d._1 == 0) food._1 == now.head._1 else food._2 == now.head._2) &&
+      !now.body.contains((now.head._1 + d._1, now.head._2 + d._2))
+    }.head
+    keys(key(ahead))
+    sleep(42L * 150 * snakeCyclesPerMs * period)
+    now = field("snake_over")
+    checkStatus(now, 2, 2, "Game over.   Space: again   Esc: leave")
+
+    // A new game. Two turns typed within one step are done one after the other.
+    keys(space)
+    sleep(150000L * period)
+    now = field("snake_again")
+    checkStatus(now, 0, 2, "Arrow keys: go   Space: pause   Esc: leave")
+    assert(now.head == (19, 14) && now.body.size == 3, s"$what: the second game starts at $now")
+    val end = simTime() + (2.5 * 150 * snakeCyclesPerMs * period).toLong
+    sendKeys(dut, Ps2Keyboard.press(up) ++ Ps2Keyboard.press(left))
+    sendKeys(dut, Ps2Keyboard.release(up) ++ Ps2Keyboard.release(left))
+    sleep(end - simTime())
+    keys(space)
+    sleep(20000L * period)
+    now = field("snake_turns")
+    assert(now.head == (18, 13), s"$what: up and left within one step led to ${now.head}")
+
+    // Back to the shell.
+    keys(esc)
+    sleep(100000L * period)
+    lines.clear()
+    command("led 9")
+    assert(look(dut, cd).leds == 9, s"$what: after the game the shell does not run commands")
+    checkScreen("snake_left", cursor = 2)
+    println(s"$what: played on the PS/2 pins, watched on the VGA pins")
   }
 
   // From the shell to other programs and back, over the serial port.
@@ -849,6 +992,12 @@ object BoardTopSim extends App {
     checkShellTime(dut, s"unified layout, ${kind.name} core, shell time")
     println(s"BoardTopSim shell_time passed in the unified layout on the ${kind.name} core")
   }
+
+  if (parts.contains("snake"))
+    compile("c/shell", kind, MemoryLayout.unified(), cyclesPerMs = snakeCyclesPerMs).doSim(seed = 42) { dut =>
+      checkSnake(dut, s"unified layout, ${kind.name} core, snake")
+      println(s"BoardTopSim snake passed in the unified layout on the ${kind.name} core")
+    }
 
   // 11. The bootloader.
   if (parts.contains("boot")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
