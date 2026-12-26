@@ -20,14 +20,15 @@ class PeripheralsModel {
 
   // Word read at byte address addr, with the switches at sw, the buttons at btn, the UART streams
   // as `uart` shows them, room for audioFree samples in the audio FIFO and `key` waiting from the keyboard;
-  // 0 if addr is none of the registers.
+  // 0 if addr is none of the registers. `keyLine` is what the keyboard port shows of its wires.
   def read(
       addr: Long,
       sw: Int,
       btn: Int,
       uart: UartView = UartView.idle,
       audioFree: Int = 0,
-      key: Option[Int] = None
+      key: Option[Int] = None,
+      keyLine: Long = 0
   ): Long =
     if (isWord(addr, ledAddr)) led
     else if (isWord(addr, swAddr)) sw & 0xffL
@@ -38,6 +39,7 @@ class PeripheralsModel {
     else if (isWord(addr, audioFreeAddr)) audioFree.toLong
     else if (isWord(addr, vgaScrollAddr)) vgaScroll.toLong
     else if (isWord(addr, keyboardAddr)) key.fold(0L)(b => 0x100L | b)
+    else if (isWord(addr, keyLineAddr)) keyLine
     else 0
 
   // Store at the clock edge, byte i written when bit i of mask is set; ignored elsewhere.

@@ -71,6 +71,7 @@ case class Soc(
   val keyboard = Ps2Port()
   keyboard.io.ps2 <> io.ps2
   keyboard.io.keys >> memoryMap.io.keys
+  memoryMap.io.keyLine := keyboard.io.line
 
   val halted = Reg(Bool()) init False
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {

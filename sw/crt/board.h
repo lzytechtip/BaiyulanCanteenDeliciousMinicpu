@@ -22,6 +22,7 @@
 #define VGA_SCROLL   BOARD_REG(0xFFFFF820u) // the text memory row at the top of the screen, 0 to 31
 
 #define KEYBOARD     BOARD_REG(0xFFFFF824u) // read only: take a byte the keyboard sent, or 0 if none
+#define KEYBOARD_LINE BOARD_REG(0xFFFFF828u) // read only: bits seen on the keyboard's wires, see README.md
 
 #define UART_RX_VALID (1u << 0)
 #define UART_TX_READY (1u << 1)
@@ -60,7 +61,8 @@ void vga_color(enum vga_color fg, enum vga_color bg);
 void vga_putc(char c);
 
 // The keyboard (keyboard.c), US layout. Keys that make a character give that character: Enter '\n',
-// Backspace '\b', Tab '\t', Esc 0x1B, Ctrl+A to Ctrl+Z 1 to 26. Shift and Caps Lock work. These keys have
+// Backspace '\b', Tab '\t', Esc 0x1B, Ctrl+A to Ctrl+Z 1 to 26 (but see
+// keyboard.c: Ctrl may never arrive). Shift and Caps Lock work. These keys have
 // no character and give a number above 255; the rest (Alt, Num Lock, ...) give nothing.
 enum key {
   KEY_UP = 256, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN,

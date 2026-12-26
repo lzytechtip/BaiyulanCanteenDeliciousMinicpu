@@ -79,7 +79,18 @@ case class UnifiedMemoryMap(
   )
 
   val peripherals =
-    new Peripherals(io.dbus, io.sw, io.btn, io.uartTx, io.uartRx, io.audio, io.audioFree, io.vgaText, io.keys)
+    new Peripherals(
+      io.dbus,
+      io.sw,
+      io.btn,
+      io.uartTx,
+      io.uartRx,
+      io.audio,
+      io.audioFree,
+      io.vgaText,
+      io.keys,
+      io.keyLine
+    )
 
   io.dbus.rdata := peripherals.rdata
   when(hitRom) { io.dbus.rdata := rom.readAsync(romIndex(addr), writeFirst) }

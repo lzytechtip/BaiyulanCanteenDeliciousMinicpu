@@ -22,6 +22,7 @@ case class MemoryMapIo() extends Bundle {
   val vgaText = master(Flow(VgaTextWrite()))
   val vgaScroll = out UInt (VgaText.rowBits bits)
   val keys = slave(Stream(Bits(8 bits)))
+  val keyLine = in Bits (32 bits)
 }
 
 trait MemoryPorts { self: Component =>

@@ -4,6 +4,13 @@
 // it is let go. The codes are those of scan code set 3: that is what the EGo1's PIC24 sends (seen on the
 // board: Caps Lock 0x14, \ 0x5C, F1 0x07). PS/2 keyboards normally use set 2, which has the same codes for
 // letters and digits but others for many of the rest. In set 3 every key is one byte, with no 0xE0.
+//
+// Ctrl: on the board neither Ctrl key sent anything with the one keyboard tried, so do not rely on it.
+// kbd_decode still handles it, for a keyboard with which it does arrive.
+//
+// Shift: with that keyboard the board gets Shift going down but never Shift let go. So until a Shift key has
+// been seen let go, Shift counts for the next key only (as long as that key is held, so it can repeat).
+// Once one has been seen let go, Shift counts while it is held, as usual.
 #include "board.h"
 
 // The key for each scan code on a US keyboard, without Shift. 0: none.
@@ -40,6 +47,8 @@ int kbd_decode(uint8_t code) {
   static bool released; // 0xF0 came before this byte
   static bool left_shift, right_shift, left_ctrl, right_ctrl, caps_held; // held down now
   static bool caps_lock;
+  static bool shift_let_go; // whether a Shift key was ever seen let go
+  static uint8_t shifted_key; // until then: the key that the last Shift counts for, 0 if none yet
 
   if (code == 0xf0) {
     released = true;
@@ -49,14 +58,23 @@ int kbd_decode(uint8_t code) {
   released = false;
 
   switch (code) {
-  case LEFT_SHIFT: left_shift = down; return -1;
-  case RIGHT_SHIFT: right_shift = down; return -1;
+  case LEFT_SHIFT:
+  case RIGHT_SHIFT:
+    if (code == LEFT_SHIFT) left_shift = down;
+    else right_shift = down;
+    if (!down) shift_let_go = true;
+    shifted_key = 0;
+    return -1;
   case LEFT_CTRL: left_ctrl = down; return -1;
   case RIGHT_CTRL: right_ctrl = down; return -1;
   case CAPS_LOCK:
     if (down && !caps_held) caps_lock = !caps_lock; // once, however long it is held
     caps_held = down;
     return -1;
+  }
+  if (!shift_let_go && (left_shift || right_shift)) {
+    if (down && shifted_key == 0) shifted_key = code;
+    else if (down != (code == shifted_key)) left_shift = right_shift = false; // that key let go, or another one
   }
   if (!down || code >= CODES || plain[code] == 0) return -1;
 

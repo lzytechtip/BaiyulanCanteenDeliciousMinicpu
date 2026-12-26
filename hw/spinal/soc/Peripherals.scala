@@ -23,6 +23,8 @@ import spinal.lib._
 //                the screen; reads back those 5 bits. See VgaText.
 //   0xFFFF_F824  keyboard: read only. A load takes the oldest byte received from the keyboard: the byte
 //                in the low 8 bits, bit 8 = 1. Reads 0 when there is none. See Ps2Port.
+//   0xFFFF_F828  keyboard line: read only, for finding faults. Bits 15 to 0 count the clock pulses from the
+//                keyboard, bits 26 to 16 are the last 11 bits it sent, dropped frames too. See Ps2Port.
 //
 // and one memory, 8 KB:
 //
@@ -58,7 +60,8 @@ class Peripherals(
     audio: Stream[Bits],
     audioFree: UInt,
     vgaText: Flow[VgaTextWrite],
-    keys: Stream[Bits]
+    keys: Stream[Bits],
+    keyLine: Bits
 ) extends Area {
   import Peripherals._
 
@@ -72,6 +75,7 @@ class Peripherals(
   val hitAudioFree = isWord(dbus.addr, audioFreeAddr)
   val hitVgaScroll = isWord(dbus.addr, vgaScrollAddr)
   val hitKeyboard = isWord(dbus.addr, keyboardAddr)
+  val hitKeyLine = isWord(dbus.addr, keyLineAddr)
   private val vgaTextBits = log2Up(VgaText.textBytes)
   val hitVgaText = dbus.addr(31 downto vgaTextBits) === U(vgaTextBase >> vgaTextBits, (32 - vgaTextBits) bits)
 
@@ -118,6 +122,7 @@ class Peripherals(
   when(hitAudioFree) { rdata := audioFree.asBits.resized }
   when(hitVgaScroll) { rdata := vgaScroll.asBits.resized }
   when(hitKeyboard && keys.valid) { rdata := (True ## keys.payload).resized } // True is bit keyValidBit
+  when(hitKeyLine) { rdata := keyLine }
 }
 
 object Peripherals {
@@ -131,6 +136,7 @@ object Peripherals {
   val audioFreeAddr = 0xfffff81cL
   val vgaScrollAddr = 0xfffff820L
   val keyboardAddr = 0xfffff824L
+  val keyLineAddr = 0xfffff828L
 
   // The VGA text memory, VgaText.textBytes long.
   val vgaTextBase = 0xffff0000L
@@ -152,7 +158,8 @@ object Peripherals {
     audioDataAddr,
     audioFreeAddr,
     vgaScrollAddr,
-    keyboardAddr
+    keyboardAddr,
+    keyLineAddr
   )
 
   // Whether addr is in the aligned word at `base`.

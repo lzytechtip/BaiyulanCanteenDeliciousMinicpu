@@ -42,9 +42,10 @@ class UnifiedMemoryMapModel(
       btn: Int,
       uart: UartView = UartView.idle,
       audioFree: Int = 0,
-      key: Option[Int] = None
+      key: Option[Int] = None,
+      keyLine: Long = 0
   ): Long =
-    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw, btn, uart, audioFree, key)
+    if (inRom(addr) || inRam(addr)) fetch(addr) else peripherals.read(addr, sw, btn, uart, audioFree, key, keyLine)
 
   // Store at the clock edge: byte i of data is written when bit i of mask is set.
   // The boot ROM and unmapped addresses ignore it.

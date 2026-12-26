@@ -111,6 +111,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F81C` | 音频空位：只读，音频 FIFO 还能放多少个采样，0 表示满了 |
 | 数据（`dbus`） | `0xFFFF_F820` | VGA 滚动：低 5 位是屏幕最上面一行显示字符内存的第几行，可读回，其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F824` | 键盘：只读。`lw` 取走键盘最早发来的一个字节：低 8 位是这个字节，第 8 位为 1；没有字节时读出 0 |
+| 数据（`dbus`） | `0xFFFF_F828` | 键盘线路：只读，查故障用。第 15–0 位是键盘时钟线上一共来过多少个脉冲（每位一个，满了回到 0），第 26–16 位是最近收到的 11 位，被丢掉的帧也算 |
 | 数据（`dbus`） | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB：只写，读出 0。初值全为 0（黑屏） |
 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
@@ -124,7 +125,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
 | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB，和哈佛布局相同 | 0 | 0 | ✓ |
-| `0xFFFF_F800`–`0xFFFF_F824` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动、键盘，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位、键盘只读） |
+| `0xFFFF_F800`–`0xFFFF_F828` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动、键盘、键盘线路，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位、键盘、键盘线路只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
@@ -132,7 +133,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两种布局共同的规则：
 
-- 外设寄存器放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位，`-2016(x0)` 是 VGA 滚动，`-2012(x0)` 是键盘。`0xFFFF_F828`–`0xFFFF_FFFF` 留给以后的外设。VGA 字符内存离得远，要先 `lui x5, 0xFFFF0`。
+- 外设寄存器放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位，`-2016(x0)` 是 VGA 滚动，`-2012(x0)` 是键盘，`-2008(x0)` 是键盘线路。`0xFFFF_F82C`–`0xFFFF_FFFF` 留给以后的外设。VGA 字符内存离得远，要先 `lui x5, 0xFFFF0`。
 - 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
 - 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
@@ -166,6 +167,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - 每条 `lw` 取走一个字节。字节本身可以是 `00`，所以看第 8 位才知道有没有收到。
   - PS/2 每个字节是 11 位的一帧：起始位 0、8 个数据位（低位先发）、奇校验位、停止位 1，键盘每发一位就在时钟线上给一个脉冲，数据在时钟的下降沿读。时钟只有 10–16.7 kHz，硬件把它当普通输入来采样，短于 1.28 μs 的毛刺不算。校验位或停止位不对的帧直接丢掉；一帧中途停了 1 ms，就放弃它，从下一帧重新开始。
   - FIFO 有 32 字节，满了以后再到的字节会丢掉。敲一个键是 3 个字节（按着 Shift 是 6 个），所以程序忙的时候大约能攒 5–10 次按键。
+  - **Ctrl 收不到，单独按 Shift 收不到松开**：板上实测（只试过一个键盘：惠普 SK-2120），按左、右 Ctrl 收不到任何字节；单独按一下 Shift 只收到 `12` 或 `59`，没有后面的 `F0 12`、`F0 59`，程序没法知道 Shift 松开了。用键盘线路寄存器确认过，这时线上一位数据都没有，不是被硬件丢掉的，是 PIC24 没有发。
   - 只收不发：不能给键盘发命令，所以 Caps Lock 能用，但键盘上的灯不会亮。
 
 #### 程序和链接脚本
@@ -184,7 +186,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - `crt0.S` 是启动代码：设栈指针 `sp`、线程指针 `tp`（picolibc 把 `errno` 放在线程局部存储里），把 `.tbss`、`.bss` 清零，再调用 `main`。`main` 返回或调用 `exit()` 后停在停机字上，返回值在 `x10`。
   - `board.c` 把串口接成 `stdin`、`stdout`、`stderr`：`printf` 往串口发，`getchar` 从串口收；输出的 `\n` 变成 `\r\n`，串口终端才会换行。
   - `vga.c` 把屏幕当终端用：`vga_putc`、`vga_color`、`vga_clear`，或者 `fprintf(vga, ...)`，写满一屏自动往上滚。`printf` 仍然走串口。
-  - `keyboard.c` 把扫描码翻译成按键（美式键盘布局，支持 Shift、Caps Lock、Ctrl）：`kbd_getc()` 等下一个键，`kbd_poll()` 不等，没有就返回 −1。有字符的键返回字符，方向键、F1–F12 等返回 `KEY_UP`、`KEY_F1` 这样的常量。键盘不是 `stdin`，`getchar` 仍然读串口。
+  - `keyboard.c` 把扫描码翻译成按键（美式键盘布局，支持 Shift、Caps Lock；也处理 Ctrl，但板上收不到，见键盘一节。Shift 在见到松开码之前只对紧接着的一个键有效，见到之后按住多久就有效多久）：`kbd_getc()` 等下一个键，`kbd_poll()` 不等，没有就返回 −1。有字符的键返回字符，方向键、F1–F12 等返回 `KEY_UP`、`KEY_F1` 这样的常量。键盘不是 `stdin`，`getchar` 仍然读串口。
   - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS`、`VGA_TEXT`、`KEYBOARD` 等），C 程序 `#include "board.h"` 后直接读写。
   - 只有 RV32I，乘除法由编译器换成 libgcc 的函数调用（`__mulsi3`、`__divsi3` 等），比硬件慢得多。
   - `printf`/`scanf` 用 picolibc 的整数版：支持 `%d %u %x %c %s` 等，不支持 `%f`。默认版能打印浮点，但要多占约 12 KB。
@@ -215,7 +217,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
 | B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader 待做 |
 | B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；PS/2 键盘已上板；SRAM 待做 |
-| B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | 🍰🍰 |
+| B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | ⏳ 命令行（shell 程序）已上板；其余 🍰🍰 |
 
 ### 汇合点
 
@@ -335,7 +337,8 @@ sw/                           跑在 miniCPU 上的程序
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
 │                             fib_table（查表的斐波那契，上板默认程序）
 ├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）、vga.c（屏幕：颜色、字符表、终端）、
-│                             keyboard.c（键盘打字，显示在屏幕上）
+│                             keyboard.c（键盘打字，显示在屏幕上）、
+│                             shell.c（命令行）
 ├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、vga.c（屏幕当终端）、
 │                             keyboard.c（扫描码翻译成按键）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
@@ -400,8 +403,10 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   （三种核各一遍；rv32i 核再测一遍电脑晚开、板子超时重新请求）；
                                               #   统一布局跑 fib_table 和 C 程序 vga（rv32i 核）：从 VGA 引脚认出屏幕上的
                                               #   字，再从串口打字直到滚屏，画面存成 simWorkspace/BoardTop/vga*.png；
-                                              #   跑 C 程序 keyboard：从 PS/2 引脚敲遍所有字符和功能键，看屏幕
-                                              #   可以加参数只跑一部分：single、pipeline、rv32i、unified，
+                                              #   跑 C 程序 keyboard：从 PS/2 引脚敲遍所有字符和功能键，看屏幕；
+                                              #   跑 C 程序 shell：敲命令，看屏幕、LED 和数码管上的结果
+                                              #   可以加参数只跑一部分：single、pipeline、rv32i、fib_table、
+                                              #   vga、keyboard、shell、shell_edit、shell_color，
                                               #   工作目录变成 simWorkspace/parts_<参数>/，几部分可以同时跑
 ```
 
@@ -479,6 +484,7 @@ sbt "soc/runMain soc.BoardTopVerilog unified/data unified"   # 统一布局换�
 sbt "soc/runMain soc.BoardTopVerilog c/hello unified"        # C 程序，见下面"板上操作（hello 程序：C）"
 sbt "soc/runMain soc.BoardTopVerilog c/vga unified"          # VGA 屏幕，见下面"板上操作（vga 程序）"
 sbt "soc/runMain soc.BoardTopVerilog c/keyboard unified"     # 键盘，见下面"板上操作（keyboard 程序）"
+sbt "soc/runMain soc.BoardTopVerilog c/shell unified"        # 命令行，见下面"板上操作（shell 程序：命令行）"
 sbt "minicpu/runMain minicpu.CoreVerilog"           # → hw/gen/minicpu/Core.v，只有 CPU 核，单独看用
 ```
 
@@ -620,7 +626,7 @@ hex: beef 00C0FFEE neg: -42
 
 | 板上资源 | 作用 |
 |---|---|
-| 屏幕 | 打的字以绿色出现，回车换行，退格删字。方向键、Home、Delete、F1–F12 等显示名字，例如黄色的 `<Up>`；Ctrl+C 显示 `^C`。Alt、Num Lock 没有反应 |
+| 屏幕 | 打的字以绿色出现，回车换行，退格删字。方向键、Home、Delete、F1–F12 等显示名字，例如黄色的 `<Up>`；Esc 显示 `^[`，Tab 显示 `^I`。Ctrl、Alt、Num Lock 没有反应 |
 | 8 位数码管 | 键盘最近发来的 4 个字节，十六进制，最新的在最右边。敲一下 `A`，右边 6 位应该是 `1CF01C` |
 | LED 0–15 | 最近一个键的编码（例如 `a` 是 `0x61`） |
 
@@ -630,6 +636,30 @@ hex: beef 00C0FFEE neg: -42
 
 - 数码管不动：FPGA 没收到任何字节。换一个普通的有线键盘试（带灯效、带集线器或无线接收器的键盘，PIC24 不一定认识）；检查约束里的 `ps2_clk`、`ps2_data`。
 - 数码管在变但屏幕上没有字：扫描码收到了，问题在翻译。对照 [keyboard.c](sw/crt/keyboard.c) 里的表看扫描码对不对，例如 Caps Lock 应该是 `14F014`，上方向键是 `63F063`。
+
+### 板上操作（shell 程序：命令行）
+
+用 `c/shell unified` 生成 Verilog 再综合、下载。显示器和键盘的接法和 keyboard 程序相同。屏幕上出现 `> ` 和一个方块光标，就可以敲命令了：
+
+| 命令 | 作用 | 例子 |
+|---|---|---|
+| `help` | 列出所有命令 | |
+| `clear` | 清屏 | |
+| `echo 文字` | 原样显示文字（连续的空格变成一个） | `echo hello` |
+| `led [n]` | 把 n 显示在 LED 上（0–65535）；不写 n 就显示当前值 | `led 0x5555` |
+| `seg [n]` | 把 n 以十六进制显示在数码管上；不写 n 就显示当前值 | `seg 0xdeadbeef` |
+| `sw` | 显示开关的值 | |
+| `btn` | 显示正按着哪些按键 | 按住 S1 再回车，显示 `S1` |
+| `fib n` | 第 n 个斐波那契数（n ≤ 47） | `fib 47` → `2971215073` |
+| `color 字色 [背景色]` | 换之后输出的颜色，0–15，编号见 VGA 一节；接着 `clear` 能让整屏换背景 | `color 14 1` 是蓝底黄字 |
+| `peek 地址 [n]` | 显示从这个地址开始的 n 个字（最多 64 个） | `peek 0x10000 8` 看程序自己的机器码 |
+| `poke 地址 值` | 往这个地址写一个字 | `poke 0xfffff800 0xff` 点亮 8 个 LED |
+| `keys` | 显示键盘发来的扫描码，按 Esc 结束。最前面的 `f0 5a` 是松开回车。`[11, 422]` 表示收到了 11 位但不合格被丢掉，后面是最后 11 位的十六进制 | 按一下 `A`，显示 `1c f0 1c` |
+
+- 数字可以写十进制或 `0x` 开头的十六进制，地址必须是 4 的倍数。
+- 编辑：左右方向键、Home、End 移动光标，退格和 Delete 删字，上下方向键翻出最近 8 条命令，Esc 清空这一行。能收到 Ctrl 的键盘还可以用 Ctrl+C 放弃这一行。一行最多 77 个字符。
+- `poke` 什么都不拦：写到程序自己的地址（从 `0x00010000` 起约 9 KB，还有 RAM 末尾的栈）会把命令行弄坏，重新下载就恢复。`peek` 读键盘和串口的数据寄存器会取走一个字节。
+- 加命令：在 [sw/c/shell.c](sw/c/shell.c) 里写一个函数，再在 `commands` 表里加一行。
 
 ## 热身项目：斐波那契计算器
 

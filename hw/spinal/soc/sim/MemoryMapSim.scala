@@ -12,7 +12,16 @@ import scala.util.Random
 // (how much room its FIFO has) and the keyboard's (what is waiting to be read), and checks what the registers do with them.
 object MemoryMapSim extends App {
   import MemoryMap._
-  import Peripherals.{audioDataAddr, audioFreeAddr, btnAddr, keyboardAddr, uartDataAddr, uartStatusAddr, vgaScrollAddr}
+  import Peripherals.{
+    audioDataAddr,
+    audioFreeAddr,
+    btnAddr,
+    keyLineAddr,
+    keyboardAddr,
+    uartDataAddr,
+    uartStatusAddr,
+    vgaScrollAddr
+  }
 
   // A random program almost filling the instruction memory, so every IMEM word gets checked
   // and the zero padding after the program too.
@@ -78,13 +87,15 @@ object MemoryMapSim extends App {
       dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // payload is don't-care when not valid
       dut.io.uartTx.ready #= uart.txReady
       dut.io.audioFree #= audioFree
+      val keyLine = simRandom.nextInt(1 << 27) | 1L // any value; never 0
       KeyStreams.drive(dut.io, key)
+      dut.io.keyLine #= keyLine
       sleep(1)
       val inst = dut.io.ibus.inst.toLong
       val expectedInst = model.fetch(pc)
       assert(inst == expectedInst, f"fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
       val rdata = dut.io.dbus.rdata.toLong
-      val expectedData = model.read(addr, sw, btn, uart, audioFree, key)
+      val expectedData = model.read(addr, sw, btn, uart, audioFree, key, keyLine)
       assert(rdata == expectedData, f"read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x")
       assert(dut.io.led.toLong == model.led, f"led = 0x${dut.io.led.toLong}%04x, expected 0x${model.led}%04x")
       assert(dut.io.seg.toLong == model.seg, f"seg = 0x${dut.io.seg.toLong}%08x, expected 0x${model.seg}%08x")
@@ -176,9 +187,14 @@ object MemoryMapSim extends App {
     // 6d. Keyboard register (see KeyStreams.directed).
     KeyStreams.directed((addr, write, data, mask, key) => cycle(0, addr, write, data, mask, key = key))
 
+    // 6e. Keyboard line register: read only; `cycle` puts a new value on it every time.
+    for (_ <- 0 until 100) read(keyLineAddr)
+    write(keyLineAddr, 0xffffffffL)
+    read(keyLineAddr)
+
     // 7. Unmapped addresses read 0 and ignore stores.
     val unmapped = Seq(0x00001000L, 0x00002000L, 0x7ffffffcL, 0x80000000L, 0xfffff000L, 0xfffefffcL, 0xffff2000L,
-      0xfffff7fcL, 0xfffff828L, 0xfffffffcL)
+      0xfffff7fcL, 0xfffff82cL, 0xfffffffcL)
     for (a <- unmapped) {
       write(a, 0xffffffffL)
       read(a)
@@ -188,7 +204,7 @@ object MemoryMapSim extends App {
 
     // 8. Random accesses: mostly DMEM, often the peripherals, sometimes unmapped addresses; the
     //    UART streams change at random too.
-    def randomAddr(): Long = simRandom.nextInt(18) match {
+    def randomAddr(): Long = simRandom.nextInt(19) match {
       case 0 | 1 | 2 | 3 | 4 => simRandom.nextInt(dmemWords) * 4L
       case 5                 => ledAddr
       case 6                 => swAddr
@@ -201,7 +217,8 @@ object MemoryMapSim extends App {
       case 13                => vgaScrollAddr
       case 14                => VgaStreams.randomTextAddr()
       case 15                => keyboardAddr
-      case 16                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
+      case 16                => keyLineAddr
+      case 17                => (0xfffff800L + 4 * simRandom.nextInt(512)) // peripheral page
       case _                 => simRandom.nextLong() & 0xfffffffcL
     }
     def randomPc(): Long =

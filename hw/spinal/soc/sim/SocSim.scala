@@ -205,6 +205,7 @@ object SocSim extends App {
         soc.memoryMap.io.uartRx.simPublic()
         soc.memoryMap.io.audioFree.simPublic()
         soc.memoryMap.io.keys.simPublic()
+        soc.memoryMap.io.keyLine.simPublic()
         soc
       }
       .doSim(seed = 42) { dut =>
@@ -248,7 +249,7 @@ object SocSim extends App {
             sent += streams.uartTx.payload.toInt.toChar
           val addr = core.dbus.addr.toLong
           val key = if (streams.keys.valid.toBoolean) Some(streams.keys.payload.toInt) else None
-          val expectedLoad = model.read(addr, sw, btn, uart, streams.audioFree.toInt, key)
+          val expectedLoad = model.read(addr, sw, btn, uart, streams.audioFree.toInt, key, streams.keyLine.toLong)
           if (core.dbus.read.toBoolean && core.dbus.rdata.toLong != expectedLoad)
             fail(s"load at ${hex(addr)}: got ${hex(core.dbus.rdata.toLong)}, expected ${hex(expectedLoad)}")
 

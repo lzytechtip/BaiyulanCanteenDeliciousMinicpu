@@ -27,17 +27,21 @@ import scala.collection.mutable
 //   8. sw/c/vga.c in the unified layout, on the rv32i core: VgaMonitor reads the screen off the VGA
 //      pins. First the colour bars and the character table, then what the PC types over the serial
 //      port, until the screen has scrolled. The pictures are saved as vga*.png in
-//      simWorkspace/BoardTop/ (simWorkspace/parts_unified/BoardTop/ when only that part runs).
+//      simWorkspace/BoardTop/ (simWorkspace/parts_vga/BoardTop/ when only that part runs).
 //   9. sw/c/keyboard.c, likewise: a simulated keyboard types on the PS/2 pins every character, then the
 //      modifier keys and the keys without a character; the screen must show them. Saved as keyboard.png.
+//  10. sw/c/shell.c, likewise: types commands, right and wrong ones; checks the answers on the screen, the
+//      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
+//      and help. Saved as shell*.png.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
-// 1 to 6 on that core (6b goes with rv32i), "unified" for 7 to 9. No arguments: everything.
+// 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit" and "shell_color"
+// (10, 10b, 10c) for 7 to 10. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
 object BoardTopSim extends App {
-  val partNames = CoreKind.all.map(_.name) :+ "unified"
+  val partNames = CoreKind.all.map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color")
   val parts = if (args.isEmpty) partNames else args.toSeq
   for (p <- parts) require(partNames.contains(p), s"unknown part $p, expected some of: ${partNames.mkString(", ")}")
   // Processes that run at the same time must not share a workspace: SpinalHDL puts the generated
@@ -291,6 +295,195 @@ object BoardTopSim extends App {
     println(s"$what: colour bars, character table and ${typed.size} typed lines read off the VGA pins")
   }
 
+  // A keyboard much faster than a real one (120 cycles per bit instead of 1500 to 2500), with a pause after
+  // each byte: about 2800 cycles per byte.
+  def sendKeys(dut: BoardTop, bytes: Seq[Int]): Unit = for (b <- bytes) {
+    Ps2Keyboard.send(dut.io.ps2, b, bitTime = 120L * period)
+    sleep(1500L * period) // much faster than waitSampling, which wakes up every cycle
+  }
+
+  // shell.c with someone at the keyboard, who knows what the screen should show.
+  class ShellUser(dut: BoardTop, what: String) {
+    import Ps2Keyboard._
+    val cd = ClockDomain(dut.io.clk)
+    dut.io.sw #= 0x3c
+    dut.io.btn #= 0x0a
+    dut.io.uart.rxd #= true
+    idle(dut.io.ps2)
+    cd.forkStimulus(period = period)
+    val monitor = new VgaMonitor(dut.io.vga, cd)
+    def keys(codes: Int*): Unit = sendKeys(dut, codes.flatMap(tap))
+    def write(text: String): Unit = sendKeys(dut, typing(text))
+
+    // The screen as it should be, from the top; `line` is what is typed, the rest what it answers.
+    val lines = mutable.ArrayBuffer(" Baiyulan shell v0.1", "Type help for the commands.", "")
+    def answer(line: String, answers: String*): Unit = {
+      lines += s"> $line".reverse.dropWhile(_ == ' ').reverse
+      lines ++= answers
+    }
+    def command(line: String, answers: String*): Unit = {
+      write(line + "\n")
+      sleep(20000L * period)
+      answer(line, answers: _*)
+    }
+    // The colour of the first pixel of a character cell: the background, as no letter starts there.
+    def background(picture: Array[Int], line: Int, column: Int): Int = picture(line * 16 * 640 + column * 8)
+    def checkScreen(name: String, cursor: Int): Unit = {
+      val picture = takePicture(monitor, name, what)
+      val shown = lines.takeRight(29) :+ ">" // the prompt that waits, on the last line in use
+      val expected = if (lines.size < 30) lines.toSeq :+ ">" else shown.toSeq
+      checkText(picture, 0, expected ++ Seq.fill(30 - expected.size)(""), s"$what, $name")
+      for (column <- 0 until 80) {
+        val color = background(picture, expected.size - 1, column)
+        val wanted = VgaTextModel.color(if (column == cursor) 7 else 0)
+        assert(color == wanted, f"$what, $name: column $column of the prompt has background 0x$color%03x")
+      }
+    }
+    sleep(100000L * period) // the program draws its first lines
+  }
+
+  // shell.c: the commands, right and wrong ones.
+  def checkShell(dut: BoardTop, what: String): Unit = {
+    val user = new ShellUser(dut, what)
+    import user._
+    command("led 0x1234")
+    command("led", "0x1234")
+    command("seg 3735928559")
+    command("  seg  ", "0xdeadbeef")
+    assert(look(dut, cd) == Seen(0x1234, 0xdeadbeefL, 0), s"$what: after led and seg the board shows ${look(dut, cd)}")
+    command("sw", "0x3c (60)")
+    command("btn", "S1 S3")
+    command("fib 47", "2971215073")
+    command("echo a  b c d e f g h", "a b c d e f g h")
+    // Memory: the program's first words, then a free place in the RAM.
+    val image = Program.build("c/shell")
+    def words(first: Int, n: Int) = (first until first + n).map(i => f" ${image(i).toLong}%08x").mkString
+    command("peek 0x10000 6", "00010000:" + words(0, 4), "00010010:" + words(4, 2))
+    command("poke 0x12f00 0x89ABCDEF")
+    command("peek 0x12f00", "00012f00: 89abcdef")
+    checkScreen("shell", cursor = 2)
+
+    // The scan codes: letting go of Enter, Ctrl+C, a dropped frame (0x11 with the wrong parity), then Esc,
+    // which ends it.
+    write("keys\n")
+    val ctrlC = Ps2Keyboard.press(Ps2Keyboard.leftCtrl) ++ Ps2Keyboard.tap(0x21) ++
+      Ps2Keyboard.release(Ps2Keyboard.leftCtrl)
+    sendKeys(dut, ctrlC)
+    sleep(100000L * period)
+    Ps2Keyboard.send(dut.io.ps2, 0x11, bitTime = 120L * period, parityError = true)
+    sleep(100000L * period)
+    keys(0x08)
+    answer("keys", "Press any keys, Esc to stop.", "f0 5a 11 21 f0 21 f0 11 [11, 422] 08")
+
+    // Mistakes.
+    command("")
+    command("hello", "hello: unknown command, try help")
+    command("fib", "usage: fib n")
+    command("sw 1", "usage: sw")
+    for (bad <- Seq("65536", "12x", "-1", "99999999999"))
+      command(s"led $bad", s"$bad: not a number from 0 to 65535 (0xffff)")
+    command("peek 0x10002", "0x10002: not a multiple of 4")
+    command("color 0", "text and background would be the same color")
+    assert(look(dut, cd).leds == 0x1234, s"$what: a wrong led command changed the LEDs")
+
+    assert(lines.size > 30, "the test must make the screen scroll")
+    checkScreen("shell_scrolled", cursor = 2)
+    println(s"$what: right and wrong commands typed on the PS/2 pins, answers read off the VGA pins")
+  }
+
+  // shell.c: editing lines and the history.
+  def checkShellEdit(dut: BoardTop, what: String): Unit = {
+    import Ps2Keyboard._
+    val user = new ShellUser(dut, what)
+    import user._
+    val (up, down, left, right, home, end, delete) = (0x63, 0x60, 0x61, 0x6a, 0x6e, 0x65, 0x64)
+    val ctrlC = press(leftCtrl) ++ tap(0x21) ++ release(leftCtrl)
+
+    // Editing: "ecXo hi" with X replaced, a character lost at each end and put back, and moves beyond both ends.
+    write("ecXo hi")
+    keys(left, left, left, left)
+    write("\bh")
+    keys(home, left, delete)
+    write("e")
+    keys(end, right, 0x66)
+    write("i\n")
+    answer("echo hi", "hi")
+    // History: two lines back, one forward, changed and run; then Down past the newest gives an empty line.
+    write("echo one\n")
+    answer("echo one", "one")
+    write("echo two\n")
+    answer("echo two", "two")
+    keys(up, up, up, down)
+    write("s\n")
+    answer("echo ones", "ones")
+    keys(up, down, down)
+    write("echo x\n")
+    answer("echo x", "x")
+    // Esc empties the line and goes back to the end of the history, so Up gives the newest line again.
+    write("led 5")
+    keys(up, up, 0x08, up)
+    write("\n")
+    answer("echo x", "x")
+    // Ctrl+C drops the line.
+    write("led 7")
+    sendKeys(dut, ctrlC)
+    answer("led 7^C")
+    // On a full line the mark takes the place of the last character.
+    write("x" * 77)
+    sendKeys(dut, ctrlC)
+    answer("x" * 76 + "^C")
+    // A line has room for 77 characters; the rest is not taken.
+    val long = "echo " + "0123456789" * 7 + "ab"
+    write(long + "cd\n")
+    sleep(10000L * period)
+    answer(long, long.drop(5))
+    assert(look(dut, cd).leds == 0, s"$what: Ctrl+C did not drop the line")
+    checkScreen("shell_edit", cursor = 2)
+
+    // The history holds 8 lines: with 3 more there are 9, and Up stops at the second. The cursor in the
+    // middle of a line: after Home it is on the first character.
+    for (n <- 1 to 3) command(s"echo $n", s"$n")
+    for (_ <- 0 until 10) keys(up)
+    keys(home)
+    val picture = takePicture(monitor, "shell_history", what)
+    checkText(picture, lines.size, Seq("> echo one"), s"$what, the oldest line of the history")
+    assert(
+      (0 to 3).map(background(picture, lines.size, _)) == Seq(0, 0, VgaTextModel.color(7), 0),
+      s"$what: the cursor is not on the first character after Home"
+    )
+
+    println(s"$what: lines edited and the history used on the PS/2 pins, read off the VGA pins")
+  }
+
+  // shell.c: colours, clear and help.
+  def checkShellColor(dut: BoardTop, what: String): Unit = {
+    val user = new ShellUser(dut, what)
+    import user._
+    // On a light green background the prompt, else light green itself, takes the colour of the text.
+    command("color 0 10")
+    checkText(takePicture(monitor, "shell_green", what), lines.size, Seq(">"), s"$what, light green background")
+    command("color 14 1")
+    command("clear")
+    lines.clear()
+    write("echo yellow\n")
+    answer("echo yellow", "yellow")
+    sleep(10000L * period)
+    val colored = takePicture(monitor, "shell_color", what)
+    checkText(colored, 0, Seq("> echo yellow", "yellow", ">"), s"$what, color")
+    val (blue, yellow) = (VgaTextModel.color(1), VgaTextModel.color(14))
+    assert(
+      (for (y <- 16 until 32; x <- 0 until 48) yield colored(y * 640 + x)).toSet == Set(blue, yellow),
+      s"$what: the text is not yellow on blue"
+    )
+    write("help\n")
+    sleep(60000L * period)
+    val help = VgaMonitor.text(takePicture(monitor, "shell_help", what)).slice(3, 16)
+    val names =
+      Seq("help", "clear", "echo", "led", "seg", "sw", "btn", "fib", "color", "peek", "poke", "keys", "Numbers:")
+    assert(help.map(_.trim.takeWhile(_ != ' ')) == names, s"$what: help shows ${help.mkString("\n", "\n", "")}")
+    println(s"$what: colours, clear and help typed on the PS/2 pins and read off the VGA pins")
+  }
+
   // keyboard.c: types on the PS/2 pins and reads the screen.
   def checkKeyboard(dut: BoardTop, what: String): Unit = {
     import Ps2Keyboard._
@@ -302,12 +495,22 @@ object BoardTopSim extends App {
     cd.forkStimulus(period = period)
     val monitor = new VgaMonitor(dut.io.vga, cd)
 
-    // A keyboard much faster than a real one (120 cycles per bit instead of 1500 to 2500).
-    def send(bytes: Seq[Int]): Unit = for (b <- bytes) {
-      Ps2Keyboard.send(dut.io.ps2, b, bitTime = 120L * period)
-      cd.waitSampling(1500)
-    }
+    def send(bytes: Seq[Int]): Unit = sendKeys(dut, bytes)
     cd.waitSampling(100000) // the program draws its first lines
+
+    // A keyboard whose Shift is never seen let go, as on the board: it counts for one key. Tapped; held with a
+    // key that repeats; pressed while the key before is still down; the next key pressed before the shifted
+    // one is let go; two in a row; for a sign.
+    val (a, b, h, one) = (0x1c, 0x32, 0x33, 0x16)
+    send(press(leftShift) ++ tap(a) ++ tap(a) ++ tap(b))
+    send(press(rightShift) ++ press(a) ++ press(a) ++ press(a) ++ release(a) ++ tap(b))
+    send(press(h) ++ press(leftShift) ++ release(h) ++ tap(a) ++ tap(a))
+    send(press(leftShift) ++ press(a) ++ press(b) ++ release(a) ++ release(b))
+    send(press(leftShift) ++ tap(a) ++ press(leftShift) ++ tap(b) ++ press(leftShift) ++ tap(one) ++ tap(one))
+    send(typing("\n"))
+    // From here on Shift is let go as it should be, and counts while it is held.
+    send(press(leftShift) ++ release(leftShift) ++ press(leftShift) ++ tap(a) ++ tap(b) ++ release(leftShift) ++ tap(a))
+    send(typing("\n"))
 
     // Every key with a character, without and with Shift (once with the left one, once with the right one).
     val ascii = (' ' to '~').mkString
@@ -343,6 +546,8 @@ object BoardTopSim extends App {
       " Baiyulan miniCPU: keyboard",
       "",
       "Plug a USB keyboard into J4 and type.",
+      "> AabAAAbhAaAbAB!1",
+      "> ABa",
       "> " + ascii.take(60),
       "> " + ascii.drop(60),
       "> ls",
@@ -468,21 +673,37 @@ object BoardTopSim extends App {
 
   // 7. Fibonacci from a table, in the unified layout.
   val kind = CoreKind.PipelineRv32i
-  if (parts.contains("unified")) compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+  if (parts.contains("fib_table")) compile("unified/fib_table", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkFib(dut, s"unified layout, ${kind.name} core, fib_table")
     println(s"BoardTopSim fib_table passed in the unified layout on the ${kind.name} core")
   }
 
   // 8. The VGA screen.
-  if (parts.contains("unified")) compile("c/vga", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+  if (parts.contains("vga")) compile("c/vga", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkVga(dut, s"unified layout, ${kind.name} core, vga")
     println(s"BoardTopSim vga passed in the unified layout on the ${kind.name} core")
   }
 
   // 9. The keyboard.
-  if (parts.contains("unified")) compile("c/keyboard", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+  if (parts.contains("keyboard")) compile("c/keyboard", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkKeyboard(dut, s"unified layout, ${kind.name} core, keyboard")
     println(s"BoardTopSim keyboard passed in the unified layout on the ${kind.name} core")
+  }
+
+  // 10. The command line.
+  if (parts.contains("shell")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkShell(dut, s"unified layout, ${kind.name} core, shell")
+    println(s"BoardTopSim shell passed in the unified layout on the ${kind.name} core")
+  }
+
+  if (parts.contains("shell_edit")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkShellEdit(dut, s"unified layout, ${kind.name} core, shell editing")
+    println(s"BoardTopSim shell_edit passed in the unified layout on the ${kind.name} core")
+  }
+
+  if (parts.contains("shell_color")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkShellColor(dut, s"unified layout, ${kind.name} core, shell colours")
+    println(s"BoardTopSim shell_color passed in the unified layout on the ${kind.name} core")
   }
 
   println("BoardTopSim passed")

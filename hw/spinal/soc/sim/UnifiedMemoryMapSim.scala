@@ -101,13 +101,15 @@ object UnifiedMemoryMapSim extends App {
         dut.io.uartRx.payload #= uart.rx.fold(simRandom.nextInt(256): Int)(b => b) // don't-care when not valid
         dut.io.uartTx.ready #= uart.txReady
         dut.io.audioFree #= audioFree
+        val keyLine = simRandom.nextInt(1 << 27) | 1L // any value; never 0
         KeyStreams.drive(dut.io, key)
+        dut.io.keyLine #= keyLine
         sleep(1)
         val inst = dut.io.ibus.inst.toLong
         val expectedInst = model.fetch(pc)
         assert(inst == expectedInst, f"$where: fetch at 0x$pc%08x: got 0x$inst%08x, expected 0x$expectedInst%08x")
         val rdata = dut.io.dbus.rdata.toLong
-        val expectedData = model.read(addr, sw, btn, uart, audioFree, key)
+        val expectedData = model.read(addr, sw, btn, uart, audioFree, key, keyLine)
         assert(
           rdata == expectedData,
           f"$where: read at 0x$addr%08x ($uart): got 0x$rdata%08x, expected 0x$expectedData%08x"
@@ -217,7 +219,7 @@ object UnifiedMemoryMapSim extends App {
         0x80000000L,
         0xfffff7fcL,
         0xffff2000L,
-        0xfffff828L,
+        0xfffff82cL,
         0xfffffffcL
       )
       for (a <- unmapped) {

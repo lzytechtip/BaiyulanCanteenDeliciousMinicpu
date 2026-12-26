@@ -47,9 +47,27 @@ object Ps2PortSim extends App {
     def send(byte: Int, bitCycles: Long = fastBit): Unit = Ps2Keyboard.send(pins, byte, bitCycles * period)
     def waitTimeout(): Unit = cd.waitSampling(Ps2Port.timeoutCycles + 2 * Ps2Port.filterCycles)
 
+    // What the port shows of its wires: the pulses since the start, and the last 11 bits.
+    var pulses = 0
+    def expectLine(newPulses: Int, frame: Int, what: String): Unit = {
+      pulses = (pulses + newPulses) & 0xffff
+      val line = dut.io.line.toLong
+      val wanted = frame.toLong << 16 | pulses
+      assert(line == wanted, f"$what: the line register shows 0x$line%08x, expected 0x$wanted%08x")
+    }
+
     // 1. Every byte value, back to back.
     for (b <- 0 until 256) send(b)
     expect(0 until 256, "all byte values")
+    // 0xFF: stop bit 1, parity 1, eight ones, start bit 0.
+    expectLine(256 * 11, 0x7fe, "all byte values")
+    // Frames that are dropped show too: 0x11 with parity 0 instead of 1, 0x12 with stop bit 0.
+    Ps2Keyboard.send(pins, 0x11, fastBit * period, parityError = true)
+    expect(Nil, "0x11 with a wrong parity bit")
+    expectLine(11, 0x422, "0x11 with a wrong parity bit")
+    Ps2Keyboard.send(pins, 0x12, fastBit * period, stopBit = false)
+    expect(Nil, "0x12 with a wrong stop bit")
+    expectLine(11, 0x224, "0x12 with a wrong stop bit")
 
     // 2. At the speeds of real keyboards.
     for (bit <- realBits) {

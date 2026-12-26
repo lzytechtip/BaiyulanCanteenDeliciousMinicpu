@@ -16,6 +16,9 @@ case class Ps2Pins() extends Bundle with IMasterSlave {
 //
 //   keys  the bytes received (scan codes), oldest first. A byte that arrives while the FIFO is full
 //         is lost.
+//   line  what came over the wires, bad frames too, to find out what a keyboard really sends: the low 16 bits
+//         count the clock pulses (one per bit, wrapping), bits 26 to 16 are the last 11 bits, the oldest
+//         in bit 16. After a whole frame that is the start bit, the data, the parity and the stop bit.
 //   ps2   the two pins. They may change at any time: both go through BufferCC here.
 //
 // The keyboard sends each byte as a frame of 11 bits, and one clock pulse with each bit. It changes
@@ -47,6 +50,7 @@ case class Ps2Port(
   val io = new Bundle {
     val ps2 = slave(Ps2Pins())
     val keys = master(Stream(Bits(8 bits)))
+    val line = out Bits (32 bits)
   }
 
   val clkNow = BufferCC(io.ps2.clk, init = True)
@@ -64,6 +68,14 @@ case class Ps2Port(
     differs := differs + 1
   }
   val bitNow = clkLevel.fall(initAt = True) // one cycle per bit: dataNow is the bit
+
+  val pulses = Reg(UInt(16 bits)) init 0
+  val lastBits = Reg(Bits(11 bits)) init 0
+  when(bitNow) {
+    pulses := pulses + 1
+    lastBits := dataNow ## lastBits(10 downto 1)
+  }
+  io.line := (lastBits ## pulses).resized
 
   // Bits of the current frame received so far: 0 = between frames, 10 = only the stop bit is missing.
   val count = Reg(UInt(4 bits)) init 0
