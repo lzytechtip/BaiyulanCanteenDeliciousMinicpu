@@ -200,6 +200,25 @@ static void poke(int count, char **args) {
   if (address(args[0], &to) && number(args[1], 0xffffffff, &value)) BOARD_REG(to) = value;
 }
 
+static void uptime(int count, char **args) {
+  (void)count, (void)args;
+  unsigned ms = TIMER_MS, s = ms / 1000, min = s / 60;
+  fprintf(vga, "%u:%02u:%02u.%03u\n", min / 60, min % 60, s % 60, ms % 1000);
+}
+
+static void sleep(int count, char **args) {
+  (void)count;
+  unsigned ms;
+  if (number(args[0], 60000, &ms)) sleep_ms(ms);
+}
+
+static void tone(int count, char **args) {
+  unsigned hz = 1000, ms = 200;
+  if (count > 0 && !number(args[0], 4000, &hz)) return;
+  if (count > 1 && !number(args[1], 10000, &ms)) return;
+  beep(hz, ms);
+}
+
 // Shows the bytes the keyboard sends, to find out what a key does. The first ones are from letting go of Enter.
 // Bits that came over the wires but made no byte, because the hardware dropped the frame, show as
 // [how many, the last 11 of them in hex].
@@ -250,6 +269,9 @@ static const struct command {
     {"color", "text [back]", "colors 0 to 15 of the text and behind it", 1, 2, color},
     {"peek", "addr [n]", "print n words of memory", 1, 2, peek},
     {"poke", "addr value", "store a word in memory", 2, 2, poke},
+    {"uptime", "", "time since power-up, h:mm:ss", 0, 0, uptime},
+    {"sleep", "ms", "wait, up to 60000 ms", 1, 1, sleep},
+    {"beep", "[hz [ms]]", "play a tone, 1000 Hz for 200 ms", 0, 2, tone},
     {"keys", "", "show the scan codes the keyboard sends", 0, 0, keys},
 };
 #define COMMANDS (sizeof commands / sizeof commands[0])

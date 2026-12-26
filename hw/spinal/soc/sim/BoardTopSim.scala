@@ -32,20 +32,21 @@ import scala.collection.mutable
 //      modifier keys and the keys without a character; the screen must show them. Saved as keyboard.png.
 //  10. sw/c/shell.c, likewise: types commands, right and wrong ones; checks the answers on the screen, the
 //      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
-//      and help. Saved as shell*.png.
+//      and help; 10d uptime, sleep and beep against the clock and the audio pin. Saved as shell*.png.
 //  11. The bootloader, with the shell as the program in the bitstream: the PC sends a break and loads
 //      sw/c/hello.c (which halts), then sw/unified/fib_table.S, then the shell again, which must work as after
 //      power-up. The protocol itself, with everything that can go wrong, is checked in BootSim.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
-// 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit" and "shell_color"
-// (10, 10b, 10c) for 7 to 10, "boot" for 11. No arguments: everything.
+// 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color"
+// and "shell_time" (10, 10b, 10c, 10d) for 7 to 10, "boot" for 11. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
 object BoardTopSim extends App {
   val partNames =
-    CoreKind.all.map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color", "boot")
+    CoreKind.all
+      .map(_.name) ++ Seq("fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color", "shell_time", "boot")
   val parts = if (args.isEmpty) partNames else args.toSeq
   for (p <- parts) require(partNames.contains(p), s"unknown part $p, expected some of: ${partNames.mkString(", ")}")
   // Processes that run at the same time must not share a workspace: SpinalHDL puts the generated
@@ -62,6 +63,8 @@ object BoardTopSim extends App {
   val bitTime = UartPort.cyclesPerBit(uartDivider).toLong * period
   // Two PWM periods per audio sample instead of the board's 12.2.
   val audioDivider = 2 * AudioPwm.pwmPeriod
+  // The timer's millisecond is 1000 cycles instead of 25000.
+  val cyclesPerMs = 1000
 
   // fib(n) mod 2^32
   val fib: IndexedSeq[Long] = {
@@ -83,7 +86,8 @@ object BoardTopSim extends App {
           useMmcm = false,
           scanBits = scanBits,
           uartDivider = uartDivider,
-          audioDivider = audioDivider
+          audioDivider = audioDivider,
+          cyclesPerMs = cyclesPerMs
         )
       )
 
@@ -486,12 +490,102 @@ object BoardTopSim extends App {
       s"$what: the text is not yellow on blue"
     )
     write("help\n")
-    sleep(60000L * period)
-    val help = VgaMonitor.text(takePicture(monitor, "shell_help", what)).slice(3, 16)
+    sleep(80000L * period)
     val names =
-      Seq("help", "clear", "echo", "led", "seg", "sw", "btn", "fib", "color", "peek", "poke", "keys", "Numbers:")
+      Seq(
+        "help",
+        "clear",
+        "echo",
+        "led",
+        "seg",
+        "sw",
+        "btn",
+        "fib",
+        "color",
+        "peek",
+        "poke",
+        "uptime",
+        "sleep",
+        "beep",
+        "keys",
+        "Numbers:"
+      )
+    val help = VgaMonitor.text(takePicture(monitor, "shell_help", what)).slice(3, 3 + names.size)
     assert(help.map(_.trim.takeWhile(_ != ' ')) == names, s"$what: help shows ${help.mkString("\n", "\n", "")}")
     println(s"$what: colours, clear and help typed on the PS/2 pins and read off the VGA pins")
+  }
+
+  // shell.c: the commands that have to do with time.
+  def checkShellTime(dut: BoardTop, what: String): Unit = {
+    val user = new ShellUser(dut, what)
+    import user._
+    def msNow: Double = simTime().toDouble / period / cyclesPerMs
+
+    // uptime: between the time when Enter goes down and now.
+    write("uptime")
+    val before = msNow
+    write("\n")
+    sleep(20000L * period)
+    val after = msNow
+    val shown = VgaMonitor.text(takePicture(monitor, "shell_uptime", what))(lines.size + 1)
+    val Time = raw"(\d+):(\d\d):(\d\d)\.(\d\d\d)".r
+    val ms = shown match {
+      case Time(h, m, s, ms) => ((h.toLong * 60 + m.toLong) * 60 + s.toLong) * 1000 + ms.toLong
+      case _                 => sys.error(s"$what: uptime shows \"$shown\"")
+    }
+    assert(ms >= before - 2 && ms <= after, s"$what: uptime shows $ms ms between $before and $after ms")
+    answer("uptime", shown)
+
+    // sleep: the command typed meanwhile runs when it is over. The time until its LEDs light includes the time the
+    // shell takes to read and draw that command, which is the same after a short and a long sleep.
+    def timeSleep(ms: Int, leds: Int): Double = {
+      write(s"sleep $ms")
+      val start = msNow
+      write(s"\nled $leds\n")
+      while (dut.io.led.toInt != leds && msNow < start + 1000) sleep(100L * period)
+      val taken = msNow - start
+      assert(taken >= ms, s"$what: sleep $ms took only $taken ms")
+      sleep(20000L * period)
+      answer(s"sleep $ms")
+      answer(s"led $leds")
+      taken
+    }
+    val (short, long) = (timeSleep(200, leds = 2), timeSleep(300, leds = 3))
+    println(f"$what: uptime shows $ms ms; sleep 200 and led took $short%.1f ms, sleep 300 and led $long%.1f ms")
+    // Each sleep may be up to 1 ms longer than asked for.
+    assert(math.abs(long - short - 100) < 1.5, s"$what: sleep 300 took ${long - short} ms more than sleep 200")
+
+    // beep: a square wave, then the middle level again. The levels on the audio pin, and how long it lasts.
+    val (high, low, middle) = (0xa0, 0x60, 0x80)
+    for ((line, hz, length) <- Seq(("beep 1000 10", 1000, 10), ("beep 500 5", 500, 5), ("beep", 1000, 200))) {
+      write(line)
+      cd.waitSamplingWhere(!dut.io.audio_pwm.toBoolean)
+      fork(write("\n"))
+      val halves = 2 * hz * length / 1000
+      val expected = middle +: (0 until halves).map(i => if (i % 2 == 0) high else low) :+ middle
+      val begin = msNow
+      val levels = audioLevels(dut, cd, expected.size, maxCycles = 100000L + 9L * length * audioDivider)
+      assert(levels == expected, s"$what: $line played ${levels.mkString(" ")}, expected ${expected.mkString(" ")}")
+      val samples = (msNow - begin) * cyclesPerMs / audioDivider
+      assert(samples >= 8 * length && samples < 8 * length + 30, s"$what: $line took $samples samples")
+      sleep(20000L * period)
+      answer(line)
+    }
+    // A pitch of 0 is silence, for as long.
+    val quiet = msNow
+    write("beep 0 100\nled 4\n")
+    answer("beep 0 100")
+    answer("led 4")
+    while (dut.io.led.toInt != 4 && msNow < quiet + 1000) {
+      sleep(1000L * period)
+    }
+    assert(dut.io.led.toInt == 4, s"$what: beep 0 100 did not end")
+    sleep(20000L * period)
+
+    command("beep 4001", "4001: not a number from 0 to 4000 (0xfa0)")
+    command("sleep", "usage: sleep ms")
+    checkScreen("shell_time", cursor = 2)
+    println(s"$what: uptime, sleep and beep checked against the clock and the audio pin")
   }
 
   // From the shell to other programs and back, over the serial port.
@@ -749,6 +843,11 @@ object BoardTopSim extends App {
   if (parts.contains("shell_color")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
     checkShellColor(dut, s"unified layout, ${kind.name} core, shell colours")
     println(s"BoardTopSim shell_color passed in the unified layout on the ${kind.name} core")
+  }
+
+  if (parts.contains("shell_time")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>
+    checkShellTime(dut, s"unified layout, ${kind.name} core, shell time")
+    println(s"BoardTopSim shell_time passed in the unified layout on the ${kind.name} core")
   }
 
   // 11. The bootloader.

@@ -1,4 +1,4 @@
-// The serial port, and picolibc's standard streams on it.
+// The serial port with picolibc's standard streams on it, the timer and tones.
 #include <stdio.h>
 
 #include "board.h"
@@ -33,3 +33,27 @@ static FILE stdio_uart = FDEV_SETUP_STREAM(stdio_putc, stdio_getc, NULL, _FDEV_S
 FILE *const stdin = &stdio_uart;
 FILE *const stdout = &stdio_uart;
 FILE *const stderr = &stdio_uart;
+
+void sleep_ms(uint32_t ms) {
+  uint32_t start = TIMER_MS;
+  while (TIMER_MS - start <= ms) { // <=: the first millisecond may be almost over
+  }
+}
+
+// Puts one sample into the audio FIFO, waiting until there is room.
+static void audio_put(uint8_t sample) {
+  while (!AUDIO_FREE) {
+  }
+  AUDIO_DATA = sample;
+}
+
+void beep(unsigned hz, unsigned ms) {
+  enum { RATE = 8000, SILENCE = 0x80, VOLUME = 0x20 }; // samples per second; the loudest VOLUME is 0x7f
+  unsigned phase = 0; // where in the wave the next sample is, from 0 to RATE - 1
+  for (unsigned left = ms * (RATE / 1000); left; left--) {
+    audio_put(!hz ? SILENCE : phase < RATE / 2 ? SILENCE + VOLUME : SILENCE - VOLUME);
+    phase += hz;
+    if (phase >= RATE) phase -= RATE;
+  }
+  audio_put(SILENCE);
+}

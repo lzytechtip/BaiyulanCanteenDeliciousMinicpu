@@ -20,7 +20,7 @@
 # stops halfway, the next break starts over.
 #
 # The program finds the machine as after power-up: the RAM after the image is zero, and so are the
-# peripheral registers. (The VGA text memory keeps the old text.)
+# peripheral registers. (The VGA text memory keeps the old text, and the timer runs on.)
 #
 # The display shows B007nnnn while loading, nnnn = bytes stored so far, and B007EEEE after an error.
 #

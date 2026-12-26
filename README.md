@@ -112,6 +112,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | 数据（`dbus`） | `0xFFFF_F820` | VGA 滚动：低 5 位是屏幕最上面一行显示字符内存的第几行，可读回，其余位为 0 |
 | 数据（`dbus`） | `0xFFFF_F824` | 键盘：只读。`lw` 取走键盘最早发来的一个字节：低 8 位是这个字节，第 8 位为 1；没有字节时读出 0 |
 | 数据（`dbus`） | `0xFFFF_F828` | 键盘线路：只读，查故障用。第 15–0 位是键盘时钟线上一共来过多少个脉冲（每位一个，满了回到 0），第 26–16 位是最近收到的 11 位，被丢掉的帧也算 |
+| 数据（`dbus`） | `0xFFFF_F82C` | 毫秒定时器：只读，配置 FPGA 以后过了多少毫秒 |
 | 数据（`dbus`） | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB：只写，读出 0。初值全为 0（黑屏） |
 
 - `lw` 读不到 IMEM，所以程序不能有常量表和有初值的变量。
@@ -125,7 +126,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | `0x0000_0400`–`0x0000_FFFF` | 预留，留给以后变大的 Boot ROM | 0 | 0 | 忽略 |
 | `0x0001_0000`–`0x0001_3FFF` | RAM，16 KB：初值是程序镜像（代码和数据都在各自的地址上），其余为 0 | ✓ | ✓ | ✓ |
 | `0xFFFF_0000`–`0xFFFF_1FFF` | VGA 字符内存，8 KB，和哈佛布局相同 | 0 | 0 | ✓ |
-| `0xFFFF_F800`–`0xFFFF_F828` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动、键盘、键盘线路，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位、键盘、键盘线路只读） |
+| `0xFFFF_F800`–`0xFFFF_F82C` | LED、开关、数码管、UART 数据、UART 状态、按键、音频数据、音频空位、VGA 滚动、键盘、键盘线路、定时器，和哈佛布局相同 | 0 | ✓ | ✓（开关、UART 状态、按键、音频空位、键盘、键盘线路、定时器只读） |
 
 - Boot ROM 和 RAM 的大小是 [UnifiedMemoryMap](hw/spinal/soc/UnifiedMemoryMap.scala) 的构造参数 `romBytes`、`ramBytes`（2 的幂，RAM 最大 64 KB），上表是默认值。RAM 用 LUT 搭的双端口分布式 RAM：`dbus` 一个读写口（读和写共用 `dbus.addr`），`ibus` 一个只读口。这种 RAM 很吃 LUT，大小以 Vivado 的资源报告为准。
 - 代码、常量、数据、bss、栈怎么划分由链接脚本决定，硬件不划分。
@@ -133,13 +134,13 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 
 两种布局共同的规则：
 
-- 外设寄存器放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位，`-2016(x0)` 是 VGA 滚动，`-2012(x0)` 是键盘，`-2008(x0)` 是键盘线路。`0xFFFF_F82C`–`0xFFFF_FFFF` 留给以后的外设。VGA 字符内存离得远，要先 `lui x5, 0xFFFF0`。
+- 外设寄存器放在 `0xFFFF_F800` 之后，用 `x0` 加负的立即数就能访问，不需要 `lui`：`lw x1, -2044(x0)` 读开关，`sw x1, -2040(x0)` 写数码管，`-2036(x0)` 是 UART 数据，`-2032(x0)` 是 UART 状态，`-2028(x0)` 是按键，`-2024(x0)` 是音频数据，`-2020(x0)` 是音频空位，`-2016(x0)` 是 VGA 滚动，`-2012(x0)` 是键盘，`-2008(x0)` 是键盘线路，`-2004(x0)` 是定时器。`0xFFFF_F830`–`0xFFFF_FFFF` 留给以后的外设。VGA 字符内存离得远，要先 `lui x5, 0xFFFF0`。
 - 表里没有的地址读出 0，写入被忽略。地址按对齐的字精确译码，同一块存储不会在两个地址上重复出现，超出存储器末尾也不会回绕。
 - 外设寄存器写入时遵守 `wmask`，`sb`、`sh` 也能用。
 - **UART**（[UartPort.scala](hw/spinal/soc/UartPort.scala)，用 SpinalHDL 自带的 `UartCtrl`）：115200 波特，8 个数据位、无校验、1 个停止位（8N1），接板上通往电脑的 USB 串口。收、发两边各有 16 字节的 FIFO。
   - 发送：先查 txReady 为 1，再往数据寄存器 `sw`（或写到第 0 个字节的 `sb`）。txReady 为 0 时写入的字节直接丢掉。
   - 接收：先查 rxValid 为 1，再从数据寄存器 `lw`，每条 `lw` 取走一个字节，读状态寄存器不取走。接收 FIFO 满了以后再到的字节会丢掉，所以程序要及时读。
-  - **break 重启**：电脑把数据线拉低超过 13 位的时间再放开，叫发一个 break（正常的字节最多连续低 9 位，不会误判）。硬件在 break 结束时复位 CPU、外设寄存器（LED、数码管、VGA 滚动）和停机状态，CPU 从地址 0 重新开始，不管原来在跑什么、有没有停机。存储器的内容、VGA 字符内存、收发和音频 FIFO 都不变，restarted 位从此一直为 1，直到重新配置 FPGA。哈佛布局也一样会重启，但那里没有 bootloader，只是原来的程序从头再跑，DMEM 不清零。
+  - **break 重启**：电脑把数据线拉低超过 13 位的时间再放开，叫发一个 break（正常的字节最多连续低 9 位，不会误判）。硬件在 break 结束时复位 CPU、外设寄存器（LED、数码管、VGA 滚动）和停机状态，CPU 从地址 0 重新开始，不管原来在跑什么、有没有停机。存储器的内容、VGA 字符内存、收发和音频 FIFO 都不变，定时器接着走，restarted 位从此一直为 1，直到重新配置 FPGA。哈佛布局也一样会重启，但那里没有 bootloader，只是原来的程序从头再跑，DMEM 不清零。
 - **按键**：板上 5 个按键排成十字，位序和官方 `EGo1.xdc` 的 `btn_pin[4:0]` 一致：
 
   ```
@@ -170,6 +171,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - FIFO 有 32 字节，满了以后再到的字节会丢掉。敲一个键是 3 个字节（按着 Shift 是 6 个），所以程序忙的时候大约能攒 5–10 次按键。
   - **Ctrl 收不到，单独按 Shift 收不到松开**：板上实测（只试过一个键盘：惠普 SK-2120），按左、右 Ctrl 收不到任何字节；单独按一下 Shift 只收到 `12` 或 `59`，没有后面的 `F0 12`、`F0 59`，程序没法知道 Shift 松开了。用键盘线路寄存器确认过，这时线上一位数据都没有，不是被硬件丢掉的，是 PIC24 没有发。
   - 只收不发：不能给键盘发命令，所以 Caps Lock 能用，但键盘上的灯不会亮。
+- **定时器**（[MsTimer.scala](hw/spinal/soc/MsTimer.scala)）：从 0 开始，每 25000 个时钟（25 MHz 下正好 1 毫秒）加 1，写入无效。数到 2^32 − 1（约 49.7 天）后回到 0，所以程序要比较两次读数的**差**（无符号减法），不要直接比大小。
 
 #### 程序和链接脚本
 
@@ -186,6 +188,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 - C 程序（`sw/c/`）和 C 运行时（`sw/crt/`）一起编译、链接，标准库是 picolibc：
   - `crt0.S` 是启动代码：设栈指针 `sp`、线程指针 `tp`（picolibc 把 `errno` 放在线程局部存储里），把 `.tbss`、`.bss` 清零，再调用 `main`。`main` 返回或调用 `exit()` 后停在停机字上，返回值在 `x10`。
   - `board.c` 把串口接成 `stdin`、`stdout`、`stderr`：`printf` 往串口发，`getchar` 从串口收；输出的 `\n` 变成 `\r\n`，串口终端才会换行。
+  - `board.c` 里还有 `sleep_ms(毫秒)`（等一段时间）和 `beep(频率, 毫秒)`（从音频口放方波）。定时器寄存器在 C 里是 `TIMER_MS`。
   - `vga.c` 把屏幕当终端用：`vga_putc`、`vga_color`、`vga_clear`，或者 `fprintf(vga, ...)`，写满一屏自动往上滚。`printf` 仍然走串口。
   - `keyboard.c` 把扫描码翻译成按键（美式键盘布局，支持 Shift、Caps Lock；也处理 Ctrl，但板上收不到，见键盘一节。Shift 在见到松开码之前只对紧接着的一个键有效，见到之后按住多久就有效多久）：`kbd_getc()` 等下一个键，`kbd_poll()` 不等，没有就返回 −1。有字符的键返回字符，方向键、F1–F12 等返回 `KEY_UP`、`KEY_F1` 这样的常量。键盘不是 `stdin`，`getchar` 仍然读串口。
   - `board.h` 定义外设寄存器（`LED`、`SWITCHES`、`DISPLAY`、`UART_DATA`、`BUTTONS`、`VGA_TEXT`、`KEYBOARD` 等），C 程序 `#include "board.h"` 后直接读写。
@@ -217,7 +220,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | B0. 契约 | 和 A 线一起定 Core 接口和地址表 | ✅ |
 | B1. 三层骨架 | SoC + BoardTop：分布式 RAM 存储器，开关、LED、数码管的 MMIO。CPU 还没好时，在仿真里直接驱动总线来测 | ✅ 已上板 |
 | B2. 小单片机 | UART + Boot ROM + bootloader，比特流烧进 Flash 后，换程序只需用电脑通过串口下载，不用重新综合 | ⏳ 统一内存布局（Boot ROM + RAM）和 UART（echo 程序）已上板；C 程序（picolibc，`printf` 走串口，hello 程序）已上板；bootloader（[sw/host/load.py](sw/host/load.py) 从串口换程序）已上板 |
-| B3. 外设 | VGA 文字显示、PS/2 键盘、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；PS/2 键盘已上板；SRAM 待做 |
+| B3. 外设 | VGA 文字显示、PS/2 键盘、毫秒定时器、板上 1 MB SRAM 的控制器 | ⏳ VGA 文字显示已上板；PS/2 键盘已上板；毫秒定时器已上板；SRAM 待做 |
 | B4. 白玉兰电脑 | Flash 里比特流后面的空间存 BIOS，SD 卡（SPI 模式，接扩展口）当硬盘，开机进命令行 | ⏳ 命令行（shell 程序）已上板；其余 🍰🍰 |
 
 ### 汇合点
@@ -273,13 +276,14 @@ hw/
 │   │   ├── MemoryLayout.scala       选存储器布局（MemoryLayout），两种布局共用的端口
 │   │   ├── MemoryMap.scala          哈佛布局：IMEM、DMEM、地址译码
 │   │   ├── UnifiedMemoryMap.scala   统一布局：Boot ROM、双端口 RAM、地址译码
-│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键/音频/VGA/键盘寄存器，两种布局共用
+│   │   ├── Peripherals.scala        LED/开关/数码管/UART/按键/音频/VGA/键盘/定时器寄存器，两种布局共用
 │   │   ├── UartPort.scala           串口：SpinalHDL 的 UartCtrl 加收发 FIFO
 │   │   ├── AudioPwm.scala           音频：采样 FIFO、8 kHz 采样节拍、PWM 输出
 │   │   ├── VgaText.scala            VGA 文字显示：时序、字符内存、取字模、上色
 │   │   ├── VgaFont.scala            8×16 点阵字模，256 个字符
 │   │   ├── Ps2Port.scala            PS/2 键盘：滤毛刺、收帧、查校验、FIFO
-│   │   ├── Soc.scala                Core + 存储器 + 串口 + 音频 + VGA + 键盘 + 停机，CoreKind 选核
+│   │   ├── MsTimer.scala            毫秒定时器
+│   │   ├── Soc.scala                Core + 存储器 + 串口 + 音频 + VGA + 键盘 + 定时器 + 停机，CoreKind 选核
 │   │   ├── SevenSegment.scala       数码管扫描
 │   │   ├── BoardTop.scala           EGo1 板级顶层：MMCM、复位、开关按键同步、引脚
 │   │   └── sim/
@@ -302,6 +306,7 @@ hw/
 │   │       ├── VgaStreams.scala         两个 MemoryMapSim 共用的 VGA 寄存器和字符内存检查
 │   │       ├── Ps2PortSim.scala         键盘接口仿真：好帧一个不丢，坏帧、断帧、毛刺都不出错
 │   │       ├── Ps2Keyboard.scala        仿真里的键盘：按位发 PS/2 帧，字符转扫描码
+│   │       ├── MsTimerSim.scala         定时器仿真：逐拍检查读数，包括数满回到 0
 │   │       ├── KeyStreams.scala         两个 MemoryMapSim 共用的键盘寄存器检查
 │   │       ├── SocSim.scala             SoC 仿真：停机后冻结；统一布局跑 sw/unified/ 和 sw/c/
 │   │       ├── SevenSegmentSim.scala    数码管仿真
@@ -343,7 +348,7 @@ sw/                           跑在 miniCPU 上的程序
 ├── c/                        统一布局的 C 程序：hello.c（printf 和 C 运行时的综合测试）、vga.c（屏幕：颜色、字符表、终端）、
 │                             keyboard.c（键盘打字，显示在屏幕上）、
 │                             shell.c（命令行，上板默认程序）
-├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout）、vga.c（屏幕当终端）、
+├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout、延时、蜂鸣）、vga.c（屏幕当终端）、
 │                             keyboard.c（扫描码翻译成按键）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
 reference/
@@ -397,6 +402,7 @@ sbt "soc/runMain soc.UartPortSim"             # 串口：定向用例、FIFO 满
 sbt "soc/runMain soc.AudioPwmSim"             # 音频：逐拍比对模型，从引脚的脉宽检查放出的采样和顺序
 sbt "soc/runMain soc.VgaTextSim"              # VGA：每拍检查同步时序，整幅画面逐像素比对模型，滚屏
 sbt "soc/runMain soc.Ps2PortSim"              # 键盘接口：所有字节、真实键盘的速度、FIFO 满、坏帧、断帧、毛刺
+sbt "soc/runMain soc.MsTimerSim"              # 毫秒定时器：逐拍检查，数满后回到 0
 sbt "soc/runMain soc.BootSim"                 # bootloader：上电直接运行程序；各种长度的 break；程序装满 RAM；
                                               #   错误的长度和 CRC；传到一半断掉。可以加参数只跑一部分：
                                               #   breaks、images、refused，几部分可以同时跑
@@ -411,10 +417,11 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   统一布局跑 fib_table 和 C 程序 vga（rv32i 核）：从 VGA 引脚认出屏幕上的
                                               #   字，再从串口打字直到滚屏，画面存成 simWorkspace/BoardTop/vga*.png；
                                               #   跑 C 程序 keyboard：从 PS/2 引脚敲遍所有字符和功能键，看屏幕；
-                                              #   跑 C 程序 shell：敲命令，看屏幕、LED 和数码管上的结果；
+                                              #   跑 C 程序 shell：敲命令，看屏幕、LED 和数码管上的结果，
+                                              #   sleep 等了多久，beep 从音频引脚放出的波形；
                                               #   从 shell 通过串口换成 hello、fib_table，再换回 shell
                                               #   可以加参数只跑一部分：single、pipeline、rv32i、fib_table、
-                                              #   vga、keyboard、shell、shell_edit、shell_color、boot，
+                                              #   vga、keyboard、shell、shell_edit、shell_color、shell_time、boot，
                                               #   工作目录变成 simWorkspace/parts_<参数>/，几部分可以同时跑
 ```
 
@@ -696,11 +703,14 @@ hex: beef 00C0FFEE neg: -42
 | `color 字色 [背景色]` | 换之后输出的颜色，0–15，编号见 VGA 一节；接着 `clear` 能让整屏换背景 | `color 14 1` 是蓝底黄字 |
 | `peek 地址 [n]` | 显示从这个地址开始的 n 个字（最多 64 个） | `peek 0x10000 8` 看程序自己的机器码 |
 | `poke 地址 值` | 往这个地址写一个字 | `poke 0xfffff800 0xff` 点亮 8 个 LED |
+| `uptime` | 上电以后过了多久，时:分:秒.毫秒（用 `load.py` 换程序不会清零） | `0:01:23.456` |
+| `sleep 毫秒` | 等一段时间，最多 60000。等的时候敲的字之后才显示，敲多了会丢 | `sleep 1000` |
+| `beep [频率 [毫秒]]` | 从音频口放一声，频率 0–4000 Hz（0 是静音），最长 10000 毫秒；不写就是 1000 Hz、200 毫秒。**先把音量调小** | `beep 440 500` |
 | `keys` | 显示键盘发来的扫描码，按 Esc 结束。最前面的 `f0 5a` 是松开回车。`[11, 422]` 表示收到了 11 位但不合格被丢掉，后面是最后 11 位的十六进制 | 按一下 `A`，显示 `1c f0 1c` |
 
 - 数字可以写十进制或 `0x` 开头的十六进制，地址必须是 4 的倍数。
 - 编辑：左右方向键、Home、End 移动光标，退格和 Delete 删字，上下方向键翻出最近 8 条命令，Esc 清空这一行。能收到 Ctrl 的键盘还可以用 Ctrl+C 放弃这一行。一行最多 77 个字符。
-- `poke` 什么都不拦：写到程序自己的地址（从 `0x00010000` 起约 9 KB，还有 RAM 末尾的栈）会把命令行弄坏，重新下载就恢复。`peek` 读键盘和串口的数据寄存器会取走一个字节。
+- `poke` 什么都不拦：写到程序自己的地址（从 `0x00010000` 起约 11 KB，还有 RAM 末尾的栈）会把命令行弄坏，重新下载就恢复。`peek` 读键盘和串口的数据寄存器会取走一个字节。
 - 加命令：在 [sw/c/shell.c](sw/c/shell.c) 里写一个函数，再在 `commands` 表里加一行。
 
 ## 热身项目：斐波那契计算器

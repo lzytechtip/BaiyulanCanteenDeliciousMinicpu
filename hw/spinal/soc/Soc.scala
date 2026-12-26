@@ -16,6 +16,7 @@ import spinal.lib.com.uart.Uart
 // 115200 baud at BoardTop.socFrequency; simulations pass a small value to run faster.
 // `audioDivider` sets the audio sample rate (AudioPwm.sampleDivider). Its default gives 8000 samples
 // per second at BoardTop.socFrequency; simulations pass a small value (at least 256).
+// `cyclesPerMs` is the timer's millisecond in clock cycles; simulations pass a small value here too.
 //
 // Halt: test programs end with the halt word (CoreBus.haltWord, `.word 0x00100073`). The core
 // executes it as a no-op; when it commits, `halted` goes high for good and stalls the core, which
@@ -23,7 +24,7 @@ import spinal.lib.com.uart.Uart
 //
 // Restart: when a break on the serial line ends (UartPort.lineBreak), the core, the peripheral registers
 // and `halted` are reset, so the core starts again at address 0, whatever it was doing. The memories
-// keep their contents, and the UART, the audio output, the VGA display and the keyboard port run on. The
+// keep their contents, and the UART, the audio output, the VGA display, the keyboard port and the timer run on. The
 // `restarted` bit of the UART status register then tells the boot code to load a program from the serial
 // port (sw/boot/boot.S). It waits for the end of the break so that a serial line that is low all the
 // time, with nothing connected, does not keep the program from running.
@@ -32,7 +33,8 @@ case class Soc(
     coreKind: CoreKind = CoreKind.default,
     layout: MemoryLayout = MemoryLayout.default,
     uartDivider: Int = Soc.uartDivider,
-    audioDivider: Int = Soc.audioDivider
+    audioDivider: Int = Soc.audioDivider,
+    cyclesPerMs: Int = Soc.cyclesPerMs
 ) extends Component {
   val io = new Bundle {
     val sw = in Bits (8 bits)
@@ -91,6 +93,9 @@ case class Soc(
   keyboard.io.keys >> memoryMap.io.keys
   memoryMap.io.keyLine := keyboard.io.line
 
+  val timer = MsTimer(cyclesPerMs)
+  memoryMap.io.ms := timer.io.ms
+
   val halted = programCd(RegInit(False))
   when(core.io.commit.valid && core.io.commit.inst === B(CoreBus.haltWord, 32 bits)) {
     halted := True
@@ -107,6 +112,8 @@ object Soc {
   def uartDivider: Int = UartPort.clockDivider(BoardTop.socFrequency)
   // 8000 samples per second at the board's SoC clock.
   def audioDivider: Int = AudioPwm.sampleDivider(BoardTop.socFrequency)
+  // The timer's millisecond at the board's SoC clock.
+  def cyclesPerMs: Int = MsTimer.cyclesPerMs(BoardTop.socFrequency)
 }
 
 // The CPU cores the SoC can be built around. They all have the same ports (minicpu.CoreIo), so

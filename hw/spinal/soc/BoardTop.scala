@@ -60,6 +60,7 @@ import spinal.lib.com.uart.Uart
 //             uses a small value
 //   audioDivider  audio sample rate (see Soc, AudioPwm); the default is 8000 samples per second,
 //             simulation uses a small value
+//   cyclesPerMs  the timer's millisecond in clock cycles (see Soc, MsTimer); small in simulation
 case class BoardTop(
     program: Seq[BigInt],
     coreKind: CoreKind = CoreKind.default,
@@ -67,7 +68,8 @@ case class BoardTop(
     useMmcm: Boolean = true,
     scanBits: Int = 16,
     uartDivider: Int = Soc.uartDivider,
-    audioDivider: Int = Soc.audioDivider
+    audioDivider: Int = Soc.audioDivider,
+    cyclesPerMs: Int = Soc.cyclesPerMs
 ) extends Component {
   val io = new Bundle {
     val clk = in Bool ()
@@ -134,7 +136,7 @@ case class BoardTop(
     val sw = BufferCC(io.sw, init = B(0, 8 bits))
     val btn = BufferCC(io.btn, init = B(0, 5 bits))
 
-    val soc = Soc(program, coreKind, layout, uartDivider, audioDivider)
+    val soc = Soc(program, coreKind, layout, uartDivider, audioDivider, cyclesPerMs)
     soc.io.sw := sw
     soc.io.btn := btn
     io.led := soc.io.led

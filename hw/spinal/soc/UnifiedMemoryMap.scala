@@ -14,7 +14,7 @@ import spinal.lib._
 //                            program image (sw/unified/*.S linked by sw/link-unified.ld: code and
 //                            data where they belong), zeros after it.
 //   0xFFFF_0000-0xFFFF_1FFF  VGA text memory, write only (see Peripherals and VgaText)
-//   0xFFFF_F800-0xFFFF_F820  LED, switch, display, UART, button, audio and VGA registers (see
+//   0xFFFF_F800-0xFFFF_F82C  LED, switch, display, UART, button, audio, VGA, keyboard and timer registers (see
 //                            Peripherals): dbus only, a fetch there reads 0
 //   Anything else reads as 0 on both buses, and stores to it are ignored.
 //
@@ -91,7 +91,8 @@ case class UnifiedMemoryMap(
       io.audioFree,
       io.vgaText,
       io.keys,
-      io.keyLine
+      io.keyLine,
+      io.ms
     )
 
   io.dbus.rdata := peripherals.rdata

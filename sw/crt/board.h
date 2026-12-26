@@ -24,6 +24,8 @@
 #define KEYBOARD     BOARD_REG(0xFFFFF824u) // read only: take a byte the keyboard sent, or 0 if none
 #define KEYBOARD_LINE BOARD_REG(0xFFFFF828u) // read only: bits seen on the keyboard's wires, see README.md
 
+#define TIMER_MS     BOARD_REG(0xFFFFF82Cu) // read only: milliseconds since the board was configured
+
 #define UART_RX_VALID (1u << 0)
 #define UART_TX_READY (1u << 1)
 #define UART_RESTARTED (1u << 2) // the program was started by the bootloader, not by power-up
@@ -33,6 +35,15 @@
 void uart_putc(char c);
 // Waits for a byte from the UART and returns it.
 char uart_getc(void);
+
+// Waits for at least `ms` milliseconds, less than one more. To do something meanwhile, compare times by their
+// difference, which is right even when TIMER_MS starts over at 0:
+//   uint32_t start = TIMER_MS;
+//   while (TIMER_MS - start < 500) ...
+void sleep_ms(uint32_t ms);
+// Plays a tone of `hz` (up to 4000; 0: silence) for `ms` milliseconds on the audio jack. Returns when the last
+// samples are in the audio FIFO, up to 64 ms before the end, so tones can follow each other without a gap.
+void beep(unsigned hz, unsigned ms);
 
 // The VGA screen: 80 x 30 characters. It shows part of a text memory of 32 rows with 128 cells each:
 // screen line i is row (VGA_SCROLL + i) % 32, and columns 80 to 127 never show. The memory is write

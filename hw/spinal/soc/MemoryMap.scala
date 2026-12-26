@@ -12,7 +12,7 @@ import spinal.lib._
 //   data space (dbus)
 //     0x0000_0000-0x0000_0FFF  DMEM, 1024 words, all zero at start
 //     0xFFFF_0000-0xFFFF_1FFF  VGA text memory, write only (see Peripherals and VgaText)
-//     0xFFFF_F800-0xFFFF_F828  LED, switch, display, UART, button, audio, VGA and keyboard registers
+//     0xFFFF_F800-0xFFFF_F82C  LED, switch, display, UART, button, audio, VGA, keyboard and timer registers
 //                              (see Peripherals)
 //   Anything else reads as 0, and stores to it are ignored.
 //
@@ -66,7 +66,8 @@ case class MemoryMap(program: Seq[BigInt]) extends Component with MemoryPorts {
       io.audioFree,
       io.vgaText,
       io.keys,
-      io.keyLine
+      io.keyLine,
+      io.ms
     )
 
   io.dbus.rdata := peripherals.rdata
