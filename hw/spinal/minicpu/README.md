@@ -8,8 +8,9 @@
 | `PipelineCore()` | A2 五级流水线，13 条 | PipelineCore.v |
 | `PipelineCore(extended = true)` | A3 五级流水线，课程要求的 37 条 | PipelineCoreRv32i.v |
 | `PipelineCore(extended = true, machine = true)` | A4 在 A3 上增加 RV32M、六种 CSR 操作和机器模式子集 | MachineCore.v |
+| `PipelineCore(extended = true, fast = true)` | [A5](A5.md) 在 A3 上增加 RV32M、FENCE.I、动态预测和存储数据前递 | PerformanceCore.v |
 
-两个基础配置将 13 条之外的编码当作空操作。A3 支持 RV32I 的算术、访存、跳转和分支，未实现 fence、ecall、ebreak 陷入、CSR、乘除法和中断。四种配置均由外部在提交 0x00100073 后拉高 stall。程序需保证指令按 4 字节对齐，半字和字按自然边界对齐。非对齐访问不拆分，也不触发异常。寄存器堆沿用 A1 的异步读 RAM，复位清空流水线并重置 PC，不擦除寄存器 RAM。
+两个基础配置将 13 条之外的编码当作空操作。A3 支持 RV32I 的算术、访存、跳转和分支，未实现 fence、ecall、ebreak 陷入、CSR、乘除法和中断。五种配置均由外部在提交 0x00100073 后拉高 stall。程序需保证指令按 4 字节对齐，半字和字按自然边界对齐。非对齐访问不拆分，也不触发异常。寄存器堆沿用 A1 的异步读 RAM，复位清空流水线并重置 PC，不擦除寄存器 RAM。
 
 ## 运行
 
@@ -31,7 +32,7 @@ sbt "minicpu/runMain minicpu.CoreVerilog" \
 
 ### 一键回归
 
-在仓库根目录运行 `bash hw/spinal/minicpu/check.sh`，依次生成四个顶层、运行有界检查与仿真，最后用 Yosys 检查 MachineCore 的结构和算术单元。加参数 `../riscv-tests` 可以复跑下文的上游测试。脚本遇到失败即退出。
+在仓库根目录运行 `bash hw/spinal/minicpu/check.sh`，依次生成五个顶层、运行有界检查与仿真，最后用 Yosys 检查 MachineCore 和 PerformanceCore 的结构和算术单元。加参数 `../riscv-tests` 可以复跑下文的上游测试。脚本遇到失败即退出。脚本优先使用课程工具链，也可设置 `CROSS=riscv64-unknown-elf-` 覆盖工具前缀。未指定且找不到课程工具链时，脚本会尝试该前缀。此兼容选项仅用于核级汇编测试。
 
 单独调试 A4 时可按需选用以下命令。
 
@@ -53,8 +54,8 @@ sbt "minicpu/runMain minicpu.MulDivFormal"
 
 - [Decode.scala](Decode.scala) 给出操作数来源、实际读取的寄存器、访存和控制流信号。无效编码保留默认控制值，不产生副作用。
 - [PipelineCore.scala](PipelineCore.scala) 中每一级用 valid 表示是否有有效指令。MEM 和 WB 同时命中时选择更新的 MEM 值。分支比较、jalr 基址和 store 数据也使用前递。x0 不参与前递。
-- 当 EX 正在加载且 ID 依赖其结果时，保持 PC 和 ID，向 EX 插入一个气泡。下一拍之后可从 WB 取得加载值。外部 stall 则冻结全部级，并屏蔽访存和提交。
-- 默认顺序取指，EX 确认跳转时丢弃 ID 与 IF 两条年轻指令。停机字在 EX 丢弃 IF 与 ID 中的指令，重新从 PC + 4 取指，确保其提交当拍没有年轻指令触发 MMIO。停机决定仍由宿主作出。
+- 当 EX 正在加载且 ID 的指令需要在下一拍 EX 使用加载结果时，保持 PC 和 ID，向 EX 插入一个气泡。下一拍之后可从 WB 取得加载值。外部 stall 则冻结全部级，并屏蔽访存和提交。
+- A2–A4 顺序取指，EX 确认跳转时丢弃 ID 与 IF 两条年轻指令。停机字在 EX 丢弃 IF 与 ID 中的指令，重新从 PC + 4 取指，确保其提交当拍没有年轻指令触发 MMIO。停机决定仍由宿主作出。
 - [LoadStore.scala](LoadStore.scala) 保留字节地址，用低两位选择小端通道。MEM 产生总线操作，下一次有效推进时在 WB 提交。调试时不要把同一拍的 dbus 和 commit 视作同一条指令。流水线填充、暂停和冲刷期间允许 commit.valid 为低。
 
 ## 如何验证和优化
@@ -105,15 +106,16 @@ EX 发生中断时取消当前指令，保存其 PC，清空年轻指令。已�
 
 ### 比较资源占用
 
-生成 Verilog 后，用以下命令单独映射两个 CPU 顶层。Yosys 0.66 的一次结果如下，含完整 A4 的 CSR 和计数器开销。LC 是估算值，具体资源和最高频率仍需 Vivado 布局布线确认。
+生成 Verilog 后，用以下命令单独映射各 CPU 顶层。Yosys 0.66 的一次结果如下，含完整 A4 的 CSR 和计数器开销。LC 是估算值，具体资源和最高频率仍需 Vivado 布局布线确认。
 
 | 顶层 | 估算 LC | 触发器 | RAM32M | DSP48E1 |
 |---|---:|---:|---:|---:|
 | PipelineCoreRv32i | 992 | 505 | 12 | 0 |
-| MachineCore | 1971 | 937 | 12 | 0 |
+| MachineCore | 1982 | 937 | 12 | 0 |
+| PerformanceCore | 2111 | 935 | 12 | 0 |
 
 ```sh
-for top in PipelineCoreRv32i MachineCore; do
+for top in PipelineCoreRv32i MachineCore PerformanceCore; do
   yosys -Q -p "read_verilog hw/gen/minicpu/$top.v; synth_xilinx -family xc7 -top $top -flatten; check -assert; stat -tech xilinx"
 done
 ```
@@ -125,8 +127,9 @@ git clone https://github.com/riscv-software-src/riscv-tests.git ../riscv-tests
 git -C ../riscv-tests checkout 61d7d4863db26c864aeeb84c8381b614b762085e
 sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests"
 sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests a4"
+sbt "minicpu/runMain minicpu.RiscvTestsSim ../riscv-tests a5"
 ```
 
-[RiscvTestsSim.scala](sim/RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。第二条 sbt 命令在 A4 上运行上述 40 项及全部 8 项 rv32um。测试环境使用 [专用头文件](sim/rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。仅此测试通过 [专用链接脚本](sim/rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
+[RiscvTestsSim.scala](sim/RiscvTestsSim.scala) 直接编译上游汇编和标量测试宏。选取 37 个同名指令程序及 simple、ld_st、st_ld，排除 fence、fence_i、ma_data。后两条 sbt 命令分别在 A4 和 A5 上运行上述 40 项及全部 8 项 rv32um。测试环境使用 [专用头文件](sim/rv32ui/riscv_test.h) 替代特权启动和退出流程。通过时 x3 为 −1，失败时保留测试编号，两条路径都以课程停机字结束。此测试通过 [专用链接脚本](sim/rv32ui/link.ld) 将数据放在 0xf80，并在测试台和模型内预装。上板程序仍遵循原来的零初始化约定。
 
 本次 A 线实现、测试和说明使用 OpenAI Codex 辅助编写及调试。报告需按实际分工记录 AI 使用情况和上游测试来源。
