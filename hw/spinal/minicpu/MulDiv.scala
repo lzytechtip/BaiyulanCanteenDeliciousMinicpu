@@ -2,17 +2,20 @@ package minicpu
 
 import spinal.core._
 
+case class MulDivPort() extends Bundle {
+  val enable, start = in Bool ()
+  val funct3 = in Bits (3 bits)
+  val a, b = in Bits (32 bits)
+  val busy, done = out Bool ()
+  val result = out Bits (32 bits)
+}
+
+abstract class ArithmeticUnit extends Component { val io = MulDivPort() }
+
 // Iterative RV32M. Accept a request on an enabled idle edge, perform 32
 // one-bit steps, then hold the result until the next enabled edge.
 // No combinational path from a forwarded operand through an entire operation.
-case class MulDiv() extends Component {
-  val io = new Bundle {
-    val enable, start = in Bool ()
-    val funct3 = in Bits (3 bits)
-    val a, b = in Bits (32 bits)
-    val busy, done = out Bool ()
-    val result = out Bits (32 bits)
-  }
+case class MulDiv() extends ArithmeticUnit {
   val busy = RegInit(False)
   val done = RegInit(False)
   val count = Reg(UInt(5 bits))
