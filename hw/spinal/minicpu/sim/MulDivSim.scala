@@ -4,7 +4,8 @@ import spinal.core._
 import spinal.core.sim._
 
 object MulDivSim extends App {
-  Config.sim.compile(MulDiv()).doSim(seed = 42) { dut =>
+  val fast = args.toList == List("fast")
+  Config.sim.compile[ArithmeticUnit](if (fast) FastMulDiv() else MulDiv()).doSim(seed = 42) { dut =>
     val cd = dut.clockDomain
     val io = dut.io
     io.enable #= false
@@ -15,6 +16,15 @@ object MulDivSim extends App {
     cd.forkStimulus(10)
     cd.waitSampling()
     var checks = 0
+    var last = Option.empty[(Int, Long, Long)]
+    def delay(op: Int, a: Long, b: Long): Int = {
+      def mag(n: Long) = if ((op & 1) == 0) math.abs(n.toInt.toLong) else n
+      val d = mag(b)
+      val key = (op & 5, a, b)
+      val short = op >= 4 && (last.contains(key) || d == 0 || java.lang.Long.bitCount(d) == 1 || mag(a) < d)
+      last = if (op >= 4) Some(key) else None
+      if (!fast) 32 else if (short) 0 else 16
+    }
     def edge(): Unit = { cd.waitSampling(); sleep(1) }
     def start(op: Int, a: Long, b: Long): Unit = {
       io.start #= true
@@ -23,7 +33,6 @@ object MulDivSim extends App {
       io.a #= a
       io.b #= b
       edge()
-      assert(io.busy.toBoolean && !io.done.toBoolean)
       io.start #= false
       io.a.randomize()
       io.b.randomize()
@@ -32,7 +41,9 @@ object MulDivSim extends App {
     def check(op: Int, a: Long, b: Long): Unit = {
       start(op, a, b)
       val expected = MulDivModel(op, a, b)
-      for (i <- 1 to 32) {
+      val n = delay(op, a, b)
+      assert(io.done.toBoolean == (n == 0) && io.busy.toBoolean == (n > 0))
+      for (i <- 1 to n) {
         if (simRandom.nextInt(8) == 0) {
           io.enable #= false
           edge()
@@ -40,7 +51,7 @@ object MulDivSim extends App {
         }
         io.enable #= true
         edge()
-        assert(io.done.toBoolean == (i == 32) && io.busy.toBoolean == (i != 32))
+        assert(io.done.toBoolean == (i == n) && io.busy.toBoolean == (i != n))
       }
       def verify(): Unit = {
         val got = io.result.toLong
@@ -56,7 +67,7 @@ object MulDivSim extends App {
       assert(!io.done.toBoolean && !io.busy.toBoolean)
       checks += 1
     }
-    for (n <- Seq(1, 16, 32)) {
+    for (n <- Seq(1, 8, if (fast) 16 else 32)) {
       start(4, 123, 7)
       cd.waitSampling(n)
       cd.assertReset()
@@ -69,6 +80,15 @@ object MulDivSim extends App {
     for (op <- 0 until 8; a <- boundary; b <- boundary) check(op, a, b)
     for (_ <- 1 to 512; op <- 0 until 8)
       check(op, simRandom.nextInt().toLong & 0xffffffffL, simRandom.nextInt().toLong & 0xffffffffL)
+    if (fast) {
+      for (i <- 0 until 512) {
+        val a = simRandom.nextInt().toLong & 0xffffffffL
+        val b = simRandom.nextInt().toLong & 0xffffffffL
+        for (op <- Seq(4, 6, 5, 7, 4, 5)) check(op, a, b)
+        check(4, a, 1L << (i & 31))
+        check(7, a, 1L << (i & 31))
+      }
+    }
     println(s"MulDivSim passed: $checks operations with pauses and reset recovery")
   }
 }

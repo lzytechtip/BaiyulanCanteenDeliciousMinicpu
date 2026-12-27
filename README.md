@@ -195,7 +195,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
   - 只有 RV32I，乘除法由编译器换成 libgcc 的函数调用（`__mulsi3`、`__divsi3` 等），比硬件慢得多。
   - `printf`/`scanf` 用 picolibc 的整数版：支持 `%d %u %x %c %s` 等，不支持 `%f`。默认版能打印浮点，但要多占约 12 KB。
 - 改了 `romBytes`、`ramBytes`，要同时改 `link-boot.ld`、`link-unified.ld` 开头的 `__rom_size`、`__ram_size`，RAM 大小还要改 `sw/host/load.py` 里的 `RAM_BYTES`。
-- **写入指令后再执行**：RISC-V 规定写完指令要执行 `fence.i` 才能保证取到新指令，但我们的核把 `fence.i` 当空指令。实际效果：
+- **写入指令后再执行**：RISC-V 规定写完指令要执行 `fence.i` 才能保证取到新指令，目前接入 SoC 的核把 `fence.i` 当空指令。独立的 [A5 核](hw/spinal/minicpu/A5.md) 支持冲刷重取。当前 SoC 的实际效果：
   - 写完以后用跳转（`jal`、`jalr`、分支）跳过去执行，总能取到新指令，`sw` 后面紧跟 `jalr` 也可以。这是 bootloader 的用法，`sw/unified/copy_exec.S` 专门测这一点。
   - 流水线核会提前取指：如果 `sw` 写的是紧跟在它后面的第 1–3 条指令，那几条已经取进流水线，执行的是旧内容；第 4 条起才是新内容。`fence.i` 在这里也不起作用。不要这样写程序。
 - `make -C sw` 为每个程序生成 `sw/build/<目录>/<名字>.hex`，每行一个 32 位字、写成 8 位十六进制，和课程汇编器的输出格式相同，所以课程汇编器生成的机器码也能直接装进来。哈佛布局的 `.hex` 只有代码段；统一布局的 `.hex` 是从存储器起始地址开始的完整镜像（代码、常量、有初值的数据）。同目录下还有反汇编 `.dump`，看波形时对照用。
@@ -212,6 +212,7 @@ SoC 里用哪颗核在生成硬件时选（[Soc.scala](hw/spinal/soc/Soc.scala) 
 | A2. 流水线 | 用这 13 条指令做成五级流水线，处理数据冒险（前递、暂停）和控制冒险（冲刷），对外接口不变 | 已接入 SoC，板级仿真通过，未上板 |
 | A3. 完整 RV32I | 在流水线上补齐其余指令（`lui` `auipc` `jalr`、全部分支、移位、字节和半字访存等），通过 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) | 已接入 SoC，板级仿真通过，未上板 |
 | A4. 扩展指令集 | [自研 RV32M 乘除法、六种 CSR 操作及机器模式中断](hw/spinal/minicpu/README.md#a4-乘除法和中断) | 核级仿真通过，未上板 |
+| A5. 性能优化 | [独立 RV32IM 配置、FENCE.I、分支预测、存储数据前递、自研基 4 乘除法和基准对比](hw/spinal/minicpu/A5.md) | 核级仿真通过，未接入 SoC |
 
 ### B 线：向单片机迈进
 

@@ -32,8 +32,12 @@ object MachineSim extends App {
   Suite.run(pipeline = true, extended = true, machine = true)
 }
 
+object PerformanceSim extends App {
+  Suite.run(pipeline = true, extended = true, fast = true)
+}
+
 object Suite {
-  def run(pipeline: Boolean, extended: Boolean, machine: Boolean = false): Unit = {
+  def run(pipeline: Boolean, extended: Boolean, machine: Boolean = false, fast: Boolean = false): Unit = {
     val seed = 42
     val randomPrograms = 200
     val maxCycles = 20000
@@ -56,8 +60,8 @@ object Suite {
     }
 
     val extras = if (extended) ExtendedPrograms.tests(seed) else Nil
-    val arithmetic = if (machine) MachinePrograms.tests(seed) else Nil
-    Config.sim.compile(CoreHarness(pipeline, extended, machine)).doSim(seed = seed) { dut =>
+    val arithmetic = if (machine || fast) MachinePrograms.tests(seed) else Nil
+    Config.sim.compile(CoreHarness(pipeline, extended, machine, fast)).doSim(seed = seed) { dut =>
       if (machine) dut.io.irq #= 0
       dut.io.stall #= true
       dut.clockDomain.forkStimulus(period = 10)
@@ -81,7 +85,7 @@ object Suite {
       val t = bench.totals
       val base = Seq("add", "sub", "and", "or", "slt", "addi", "andi", "ori", "slti", "lw", "sw", "bne", "jal")
       val integer = if (extended) base ++ ExtendedPrograms.names else base
-      val names = if (machine) integer ++ MulDivModel.names else integer
+      val names = if (machine || fast) integer ++ MulDivModel.names else integer
       for (n <- names) assert(t.executed.contains(n), s"coverage: $n never executed")
       for (n <- Seq("bne", "jal")) {
         val (low, high) = t.jumps.getOrElse(n, (0L, 0L))
@@ -93,7 +97,7 @@ object Suite {
         "Jump offsets taken: " + Seq("bne", "jal").map(n => s"$n ${t.jumps(n)._1}..+${t.jumps(n)._2}").mkString(", ")
       )
       println(
-        s"${if (machine) "MachineSim" else if (pipeline) "PipelineSim" else "CoreSim"} passed: ${directedTests.size + unsupportedTests.size} directed tests " +
+        s"${if (fast) "PerformanceSim" else if (machine) "MachineSim" else if (pipeline) "PipelineSim" else "CoreSim"} passed: ${directedTests.size + unsupportedTests.size} directed tests " +
           s"(${directedRuns.instructions} instructions, ${directedRuns.expectations} hand-written expectations), " +
           s"${randomTests.size + extras.size + arithmetic.size} generated programs (${randomRuns.instructions} instructions, " +
           s"${randomRuns.stalls} stalled cycles), all checked in lockstep against CoreModel"
@@ -130,7 +134,17 @@ case class Totals(
 class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
   var totals = Totals()
 
-  case class RunResult(instructions: Int, cycles: Int)
+  case class RunResult(
+      instructions: Int,
+      cycles: Int,
+      branches: Int,
+      misses: Int,
+      hazards: Int,
+      bypasses: Int,
+      flushes: Int,
+      operations: Int,
+      waits: Int
+  )
 
   def hex(value: Long): String = f"0x$value%08x"
 
@@ -175,7 +189,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
     }
     dut.clockDomain.deassertReset()
 
-    val model = new CoreModel(p.words, p.unsupportedAsNop, dut.extended, p.initial, dut.machine)
+    val model = new CoreModel(p.words, p.unsupportedAsNop, dut.extended, p.initial, dut.machine || dut.fast)
     // MEM is one enabled edge ahead of WB. Delay observations (not the DUT)
     // so the same instruction-level checker covers either microarchitecture.
     case class Bus(
@@ -189,6 +203,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
     var pending = Bus()
     var bubbles = 0
     var mulDivCount = 0
+    var branches, misses, bypasses, waits = 0
     var hazards = 0
     var redirects = 0
     var cycles = 0
@@ -226,6 +241,10 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
         pending = now
         dut.core match {
           case pipe: PipelineCore =>
+            if (pipe.branch.toBoolean) branches += 1
+            if (pipe.miss.toBoolean) misses += 1
+            if (dut.fast && pipe.storeBypass.toBoolean) bypasses += 1
+            if ((dut.fast || dut.machine) && pipe.holdEx.toBoolean) waits += 1
             if (pipe.loadUse.toBoolean) hazards += 1
             if (pipe.flush.toBoolean) redirects += 1
             if (p.name == "tests/hazards" && p.stallPercent == 0) {
@@ -247,7 +266,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
           instructions += 1
           if (MulDivModel.names.contains(s.name)) mulDivCount += 1
           val where =
-            s"instruction $instructions at pc ${hex(s.pc)} (${CoreModel.describe(s.inst, s.pc, dut.extended, dut.machine)})"
+            s"instruction $instructions at pc ${hex(s.pc)} (${CoreModel.describe(s.inst, s.pc, dut.extended, dut.machine || dut.fast)})"
           def mismatch(what: String, expected: String, actual: String): Nothing =
             fail(s"$where: $what expected $expected, actual $actual")
 
@@ -291,7 +310,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
             val (low, high) = jumps.getOrElse(s.name, (0L, 0L))
             jumps = jumps.updated(s.name, (math.min(low, offset), math.max(high, offset)))
           }
-          previous = s"${CoreModel.describe(s.inst, s.pc, dut.extended, dut.machine)} at pc ${hex(s.pc)}"
+          previous = s"${CoreModel.describe(s.inst, s.pc, dut.extended, dut.machine || dut.fast)} at pc ${hex(s.pc)}"
           halted = s.halt
           if (halted && (now.read || now.write)) fail("younger memory access at halt")
         }
@@ -300,7 +319,9 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
 
     if (dut.pipeline) {
       // The serializing halt flushes younger slots, with no cost before its own WB.
-      val expectedBubbles = 4 + hazards + 2 * (redirects - 1) + 33 * mulDivCount
+      val expectedBubbles = 4 + hazards + 2 * (redirects - 1) + waits
+      if (!dut.fast && waits != 33 * mulDivCount) fail(s"unexpected arithmetic wait: $waits")
+      if (dut.fast && (waits < mulDivCount || waits > 17 * mulDivCount)) fail(s"unexpected A5 wait: $waits")
       if (bubbles != expectedBubbles) fail(s"expected $expectedBubbles bubbles, actual $bubbles")
       if (p.name == "tests/hazards" && (hazards != 2 || redirects != 3))
         fail(s"expected 2 load-use stalls and 2 redirects plus halt, got $hazards and $redirects")
@@ -344,7 +365,7 @@ class CoreBench(dut: CoreHarness, maxCycles: Int, x0Garbage: Long) {
       executed,
       jumps
     )
-    RunResult(instructions, cycles)
+    RunResult(instructions, cycles, branches, misses, hazards, bypasses, redirects - 1, mulDivCount, waits)
   }
 }
 
