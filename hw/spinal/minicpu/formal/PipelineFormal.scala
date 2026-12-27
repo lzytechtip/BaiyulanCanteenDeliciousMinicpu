@@ -5,11 +5,12 @@ import spinal.core.formal._
 
 // Interface invariants with arbitrary instructions, data responses and backpressure.
 object PipelineFormal extends App {
+  val fast = args.toList == List("a5")
   FormalConfig
     .withBMC(9)
-    .workspaceName("PipelineFormal")
+    .workspaceName(if (fast) "PerformanceFormal" else "PipelineFormal")
     .doVerify(new Component {
-      val dut = FormalDut(PipelineCore(extended = true))
+      val dut = FormalDut(PipelineCore(extended = true, fast = fast))
       val bus = dut.io.dbus
       val commit = dut.io.commit
       val reset = clockDomain.isResetActive

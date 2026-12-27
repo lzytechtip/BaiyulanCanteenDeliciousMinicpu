@@ -4,14 +4,20 @@ import spinal.core._
 import spinal.core.sim._
 
 // The test circuit around the core, like the course's Logisim TOP: Core + IMEM + DMEM.
+// In unified mode both ports share one array for self-modifying code.
 // The testbench loads IMEM and initializes DMEM (zero unless a test image is provided)
 // before each run, so one compiled simulation runs any number of programs.
 //
 //   IMEM: 1024 words (4 KiB) at 0x000-0xFFF, read combinationally at pc
 //   DMEM: 1024 words (4 KiB) at 0x000-0xFFF, read combinationally, written per byte at the
 //         rising clock edge. Addresses wrap around every 4 KiB (only bits 11..2 are used).
-case class CoreHarness(pipeline: Boolean = false, extended: Boolean = false, machine: Boolean = false)
-    extends Component {
+case class CoreHarness(
+    pipeline: Boolean = false,
+    extended: Boolean = false,
+    machine: Boolean = false,
+    fast: Boolean = false,
+    unified: Boolean = false
+) extends Component {
   val io = new Bundle {
     val stall = in Bool ()
     val irq = if (machine) in Bits (3 bits) else null
@@ -20,14 +26,17 @@ case class CoreHarness(pipeline: Boolean = false, extended: Boolean = false, mac
     val dbus = out(DBus())
   }
 
-  require(pipeline || (!extended && !machine))
-  val core: Component with CorePorts = if (pipeline) PipelineCore(extended, machine) else Core()
+  require(pipeline || (!extended && !machine && !fast))
+  val core: Component with CorePorts = if (pipeline) PipelineCore(extended, machine, fast) else Core()
   core match {
     case p: PipelineCore =>
       if (machine) {
         p.irq := io.irq
-        p.holdEx.simPublic()
       }
+      if (machine || fast) p.holdEx.simPublic()
+      p.miss.simPublic()
+      p.branch.simPublic()
+      if (fast) p.storeBypass.simPublic()
       p.id.simPublic()
       p.ex.simPublic()
       p.mem.simPublic()
@@ -44,7 +53,7 @@ case class CoreHarness(pipeline: Boolean = false, extended: Boolean = false, mac
   imem.simPublic()
   core.io.ibus.inst := imem.readAsync(core.io.ibus.pc(11 downto 2), writeFirst)
 
-  val dmem = Mem(Bits(32 bits), 1024)
+  val dmem = if (unified) imem else Mem(Bits(32 bits), 1024)
   dmem.simPublic()
   val dmemIndex = core.io.dbus.addr(11 downto 2)
   core.io.dbus.rdata := dmem.readAsync(dmemIndex, writeFirst)
