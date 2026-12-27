@@ -6,19 +6,23 @@ import scala.sys.process._
 import spinal.core._
 import spinal.core.sim._
 
-// Compile upstream sources unchanged with a bare test environment. Only this
-// simulation preloads .data. The board and sw/link.ld still start with zero DMEM.
+// Compile upstream sources unchanged with a bare test environment. This
+// suite loads the upstream data section into the test harness at dataBase.
 object RiscvTestsSim extends App {
-  require(args.length == 1 || (args.length == 2 && args(1) == "a4"), "pass a riscv-tests checkout and optional a4")
-  val machine = args.length == 2
+  require(
+    args.length == 1 || (args.length == 2 && Set("a4", "a5")(args(1))),
+    "pass a riscv-tests checkout and optional a4 or a5"
+  )
+  val machine = args.lift(1).contains("a4")
+  val fast = args.lift(1).contains("a5")
   val isa = new File(args(0), "isa")
-  val out = new File(if (machine) "sw/build/a4" else "sw/build/rv32ui")
+  val out = new File(if (fast) "sw/build/a5" else if (machine) "sw/build/a4" else "sw/build/rv32ui")
   out.mkdirs()
   val dataBase = 0xf80
   val integer = ("simple ld_st st_ld add sub and or slt addi andi ori slti lw sw bne jal"
     .split(" ")
     .toSeq ++ ExtendedPrograms.names)
-  val names = if (machine) integer ++ MulDivModel.names else integer
+  val names = if (machine || fast) integer ++ MulDivModel.names else integer
   def build(name: String): TestProgram = {
     val isM = MulDivModel.names.contains(name)
     val suite = if (isM) "rv32um" else "rv32ui"
@@ -56,16 +60,17 @@ object RiscvTestsSim extends App {
     )
   }
   val programs = names.map(build)
-  Config.sim.compile(CoreHarness(pipeline = true, extended = true, machine = machine)).doSim(seed = 42) { dut =>
-    if (machine) dut.io.irq #= 0
-    dut.io.stall #= true
-    dut.clockDomain.forkStimulus(period = 10)
-    dut.clockDomain.waitSampling()
-    val bench = new CoreBench(dut, 20000, 0xdeadbeefL)
-    programs.foreach { p =>
-      val result = bench.run(p)
-      println(s"${p.name} passed: ${result.instructions} instructions")
-    }
-    println(s"RiscvTestsSim passed: ${programs.size} upstream programs, ${bench.totals.instructions} instructions")
+  Config.sim.compile(CoreHarness(pipeline = true, extended = true, machine = machine, fast = fast)).doSim(seed = 42) {
+    dut =>
+      if (machine) dut.io.irq #= 0
+      dut.io.stall #= true
+      dut.clockDomain.forkStimulus(period = 10)
+      dut.clockDomain.waitSampling()
+      val bench = new CoreBench(dut, 20000, 0xdeadbeefL)
+      programs.foreach { p =>
+        val result = bench.run(p)
+        println(s"${p.name} passed: ${result.instructions} instructions")
+      }
+      println(s"RiscvTestsSim passed: ${programs.size} upstream programs, ${bench.totals.instructions} instructions")
   }
 }

@@ -17,11 +17,13 @@ object Program {
 
   // The toolchain's tool names start with this, found as sw/Makefile finds it: riscv-none-elf-gcc
   // on the PATH, or else where the TA's GCCNone installs it (README, "工具").
-  lazy val crossPrefix: String = {
-    val path = sys.env.getOrElse("PATH", "").split(File.pathSeparator)
-    if (path.exists(dir => new File(dir, "riscv-none-elf-gcc").canExecute)) "riscv-none-elf-"
-    else "/opt/riscv-none-elf/bin/riscv-none-elf-"
-  }
+  lazy val crossPrefix: String = sys.env.getOrElse(
+    "CROSS", {
+      val path = sys.env.getOrElse("PATH", "").split(File.pathSeparator)
+      if (path.exists(dir => new File(dir, "riscv-none-elf-gcc").canExecute)) "riscv-none-elf-"
+      else "/opt/riscv-none-elf/bin/riscv-none-elf-"
+    }
+  )
 
   // Builds sw/<name>.S or sw/<name>.c, e.g. build("tests/arith"), and returns its words.
   // make only reassembles when the source changed.
