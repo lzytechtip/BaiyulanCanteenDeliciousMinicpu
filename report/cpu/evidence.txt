@@ -1,0 +1,288 @@
+SI100B miniCPU | ca40d11 | seed 42
+bash hw/spinal/minicpu/check.sh ../riscv-tests
+riscv-tests 61d7d4863db26c864aeeb84c8381b614b762085e
+Selected console output. Full IF..WB trace for A2 only.
+
+running (fork) minicpu.CoreVerilog
+
+running (fork) minicpu.PipelineVerilog
+
+running (fork) minicpu.PipelineVerilog rv32i
+
+running (fork) minicpu.MachineVerilog
+
+running (fork) minicpu.PerformanceVerilog
+
+running (fork) minicpu.AluFormal
+AluFormal passed: the ALU matches its specification for all inputs (BMC, 2 cycles)
+
+running (fork) minicpu.PipelineFormal
+PipelineFormal passed: bus, stall, halt and x0 invariants (BMC, 9 cycles)
+
+running (fork) minicpu.PipelineFormal a5
+PipelineFormal passed: bus, stall, halt and x0 invariants (BMC, 9 cycles)
+
+running (fork) minicpu.MulDivFormal
+MulDivFormal passed: enabled latency and response stability (BMC, 36 cycles)
+
+running (fork) minicpu.MulDivFormal fast
+MulDivFormal passed: enabled latency and response stability (BMC, 20 cycles)
+
+running (fork) minicpu.MulDivSim
+MulDivSim passed: 4744 operations with pauses and reset recovery
+
+running (fork) minicpu.MulDivSim fast
+MulDivSim passed: 8840 operations with pauses and reset recovery
+
+running (fork) minicpu.CoreSim
+tests/arith passed: 110 instructions, 110 cycles, 16 expectations
+tests/branch passed: 27 instructions, 27 cycles, 9 expectations
+tests/compare passed: 116 instructions, 116 cycles, 22 expectations
+tests/hazards passed: 14 instructions, 14 cycles, 11 expectations
+tests/jal passed: 9 instructions, 9 cycles, 7 expectations
+tests/logic passed: 15 instructions, 15 cycles, 14 expectations
+tests/loop passed: 111 instructions, 111 cycles, 19 expectations
+tests/mem passed: 23 instructions, 23 cycles, 17 expectations
+tests/x0 passed: 16 instructions, 16 cycles, 10 expectations
+tests/unsupported/others passed: 46 instructions, 46 cycles, 20 expectations
+CoreSim passed: 10 directed tests (487 instructions, 145 hand-written expectations), 200 generated programs (24172 instructions, 2708 stalled cycles), all checked in lockstep against CoreModel
+
+running (fork) minicpu.PipelineSim
+tests/arith passed: 110 instructions, 174 cycles, 16 expectations
+tests/branch passed: 27 instructions, 39 cycles, 9 expectations
+tests/compare passed: 116 instructions, 180 cycles, 22 expectations
+1 IF=0x00000000 ID=---------- EX=---------- MEM=---------- WB=---------- hold=false flush=false
+2 IF=0x00000004 ID=0x00000000 EX=---------- MEM=---------- WB=---------- hold=false flush=false
+3 IF=0x00000008 ID=0x00000004 EX=0x00000000 MEM=---------- WB=---------- hold=false flush=false
+4 IF=0x0000000c ID=0x00000008 EX=0x00000004 MEM=0x00000000 WB=---------- hold=false flush=false
+5 IF=0x00000010 ID=0x0000000c EX=0x00000008 MEM=0x00000004 WB=0x00000000 hold=false flush=false
+6 IF=0x00000014 ID=0x00000010 EX=0x0000000c MEM=0x00000008 WB=0x00000004 hold=false flush=false
+7 IF=0x00000018 ID=0x00000014 EX=0x00000010 MEM=0x0000000c WB=0x00000008 hold=true flush=false
+8 IF=0x00000018 ID=0x00000014 EX=---------- MEM=0x00000010 WB=0x0000000c hold=false flush=false
+9 IF=0x0000001c ID=0x00000018 EX=0x00000014 MEM=---------- WB=0x00000010 hold=false flush=false
+10 IF=0x00000020 ID=0x0000001c EX=0x00000018 MEM=0x00000014 WB=---------- hold=false flush=false
+11 IF=0x00000024 ID=0x00000020 EX=0x0000001c MEM=0x00000018 WB=0x00000014 hold=true flush=false
+12 IF=0x00000024 ID=0x00000020 EX=---------- MEM=0x0000001c WB=0x00000018 hold=false flush=false
+13 IF=0x00000028 ID=0x00000024 EX=0x00000020 MEM=---------- WB=0x0000001c hold=false flush=true
+14 IF=0x00000028 ID=---------- EX=---------- MEM=0x00000020 WB=---------- hold=false flush=false
+15 IF=0x0000002c ID=0x00000028 EX=---------- MEM=---------- WB=0x00000020 hold=false flush=false
+16 IF=0x00000030 ID=0x0000002c EX=0x00000028 MEM=---------- WB=---------- hold=false flush=true
+17 IF=0x00000034 ID=---------- EX=---------- MEM=0x00000028 WB=---------- hold=false flush=false
+18 IF=0x00000038 ID=0x00000034 EX=---------- MEM=---------- WB=0x00000028 hold=false flush=false
+19 IF=0x0000003c ID=0x00000038 EX=0x00000034 MEM=---------- WB=---------- hold=false flush=false
+20 IF=0x00000040 ID=0x0000003c EX=0x00000038 MEM=0x00000034 WB=---------- hold=false flush=false
+21 IF=0x00000044 ID=0x00000040 EX=0x0000003c MEM=0x00000038 WB=0x00000034 hold=false flush=false
+22 IF=0x00000048 ID=0x00000044 EX=0x00000040 MEM=0x0000003c WB=0x00000038 hold=false flush=true
+23 IF=0x00000044 ID=---------- EX=---------- MEM=0x00000040 WB=0x0000003c hold=false flush=false
+24 IF=0x00000048 ID=0x00000044 EX=---------- MEM=---------- WB=0x00000040 hold=false flush=false
+tests/hazards passed: 14 instructions, 24 cycles, 11 expectations
+tests/jal passed: 9 instructions, 23 cycles, 7 expectations
+tests/logic passed: 15 instructions, 19 cycles, 14 expectations
+tests/loop passed: 111 instructions, 155 cycles, 19 expectations
+tests/mem passed: 23 instructions, 27 cycles, 17 expectations
+tests/x0 passed: 16 instructions, 22 cycles, 10 expectations
+tests/unsupported/others passed: 46 instructions, 50 cycles, 20 expectations
+PipelineSim passed: 10 directed tests (487 instructions, 145 hand-written expectations), 200 generated programs (24172 instructions, 3235 stalled cycles), all checked in lockstep against CoreModel
+
+running (fork) minicpu.PipelineSim rv32i
+tests/arith passed: 110 instructions, 174 cycles, 16 expectations
+tests/branch passed: 27 instructions, 39 cycles, 9 expectations
+tests/compare passed: 116 instructions, 180 cycles, 22 expectations
+tests/hazards passed: 14 instructions, 24 cycles, 11 expectations
+tests/jal passed: 9 instructions, 23 cycles, 7 expectations
+tests/logic passed: 15 instructions, 19 cycles, 14 expectations
+tests/loop passed: 111 instructions, 155 cycles, 19 expectations
+tests/mem passed: 23 instructions, 27 cycles, 17 expectations
+tests/x0 passed: 16 instructions, 22 cycles, 10 expectations
+PipelineSim passed: 9 directed tests (441 instructions, 125 hand-written expectations), 221 generated programs (34185 instructions, 6106 stalled cycles), all checked in lockstep against CoreModel
+
+running (fork) minicpu.MachineSim
+tests/arith passed: 110 instructions, 174 cycles, 16 expectations
+tests/branch passed: 27 instructions, 39 cycles, 9 expectations
+tests/compare passed: 116 instructions, 180 cycles, 22 expectations
+tests/hazards passed: 14 instructions, 24 cycles, 11 expectations
+tests/jal passed: 9 instructions, 23 cycles, 7 expectations
+tests/logic passed: 15 instructions, 19 cycles, 14 expectations
+tests/loop passed: 111 instructions, 155 cycles, 19 expectations
+tests/mem passed: 23 instructions, 27 cycles, 17 expectations
+tests/x0 passed: 16 instructions, 22 cycles, 10 expectations
+MachineSim passed: 9 directed tests (441 instructions, 125 hand-written expectations), 234 generated programs (36640 instructions, 23120 stalled cycles), all checked in lockstep against CoreModel
+
+running (fork) minicpu.MachineStateSim
+MachineStateSim passed: six CSR forms, traps, MRET and 14 interrupt scenarios
+
+running (fork) minicpu.PerformanceSim
+tests/arith passed: 110 instructions, 118 cycles, 16 expectations
+tests/branch passed: 27 instructions, 39 cycles, 9 expectations
+tests/compare passed: 116 instructions, 124 cycles, 22 expectations
+tests/hazards passed: 14 instructions, 24 cycles, 11 expectations
+tests/jal passed: 9 instructions, 23 cycles, 7 expectations
+tests/logic passed: 15 instructions, 19 cycles, 14 expectations
+tests/loop passed: 111 instructions, 123 cycles, 19 expectations
+tests/mem passed: 23 instructions, 27 cycles, 17 expectations
+tests/x0 passed: 16 instructions, 22 cycles, 10 expectations
+PerformanceSim passed: 9 directed tests (441 instructions, 125 hand-written expectations), 234 generated programs (36640 instructions, 11943 stalled cycles), all checked in lockstep against CoreModel
+
+running (fork) minicpu.FenceSim
+FenceSim passed: 64 fall-through patches in shared memory
+
+running (fork) minicpu.BenchmarkSim
+BENCH A4 fib N=205 cycles=287 CPI=1.400 IPC=0.714 accuracy=2.50% misses=39/40 loadUse=0 storeBypass=0 flush=39 Mwait=0.00 speed=1.000
+BENCH A4 copy N=515 cycles=901 CPI=1.750 IPC=0.572 accuracy=0.78% misses=127/128 loadUse=128 storeBypass=0 flush=127 Mwait=0.00 speed=1.000
+BENCH A4 gcd N=145 cycles=2051 CPI=14.145 IPC=0.071 accuracy=3.57% misses=27/28 loadUse=0 storeBypass=0 flush=27 Mwait=33.00 speed=1.000
+BENCH A4 mat4 N=672 cycles=2914 CPI=4.336 IPC=0.231 accuracy=25.00% misses=63/84 loadUse=0 storeBypass=0 flush=63 Mwait=33.00 speed=1.000
+BENCH A4 quick N=361 cycles=623 CPI=1.726 IPC=0.579 accuracy=25.27% misses=68/91 loadUse=52 storeBypass=0 flush=103 Mwait=0.00 speed=1.000
+A5 store lanes, base dependencies and BHT alias recovery passed
+BENCH A5 fib N=205 cycles=213 CPI=1.039 IPC=0.962 accuracy=95.00% misses=2/40 loadUse=0 storeBypass=0 flush=2 Mwait=0.00 speed=1.347
+BENCH A5 copy N=515 cycles=523 CPI=1.016 IPC=0.985 accuracy=98.44% misses=2/128 loadUse=0 storeBypass=128 flush=2 Mwait=0.00 speed=1.723
+BENCH A5 gcd N=145 cycles=609 CPI=4.200 IPC=0.238 accuracy=92.86% misses=2/28 loadUse=0 storeBypass=0 flush=2 Mwait=8.14 speed=3.368
+BENCH A5 mat4 N=672 cycles=1812 CPI=2.696 IPC=0.371 accuracy=71.43% misses=24/84 loadUse=0 storeBypass=0 flush=24 Mwait=17.00 speed=1.608
+BENCH A5 quick N=361 cycles=538 CPI=1.490 IPC=0.671 accuracy=63.74% misses=33/91 loadUse=37 storeBypass=15 flush=68 Mwait=0.00 speed=1.158
+BenchmarkSim passed: five A4/A5 comparisons
+
+running (fork) minicpu.RiscvTestsSim ../riscv-tests
+rv32ui/simple passed: 2 instructions
+rv32ui/ld_st passed: 924 instructions
+rv32ui/st_ld passed: 444 instructions
+rv32ui/add passed: 426 instructions
+rv32ui/sub passed: 418 instructions
+rv32ui/and passed: 446 instructions
+rv32ui/or passed: 449 instructions
+rv32ui/slt passed: 420 instructions
+rv32ui/addi passed: 203 instructions
+rv32ui/andi passed: 159 instructions
+rv32ui/ori passed: 166 instructions
+rv32ui/slti passed: 198 instructions
+rv32ui/lw passed: 244 instructions
+rv32ui/sw passed: 475 instructions
+rv32ui/bne passed: 252 instructions
+rv32ui/jal passed: 16 instructions
+rv32ui/sll passed: 454 instructions
+rv32ui/sltu passed: 420 instructions
+rv32ui/xor passed: 448 instructions
+rv32ui/srl passed: 467 instructions
+rv32ui/sra passed: 473 instructions
+rv32ui/sltiu passed: 198 instructions
+rv32ui/xori passed: 168 instructions
+rv32ui/slli passed: 202 instructions
+rv32ui/srli passed: 211 instructions
+rv32ui/srai passed: 217 instructions
+rv32ui/lb passed: 214 instructions
+rv32ui/lh passed: 230 instructions
+rv32ui/lbu passed: 214 instructions
+rv32ui/lhu passed: 239 instructions
+rv32ui/jalr passed: 76 instructions
+rv32ui/sb passed: 415 instructions
+rv32ui/sh passed: 468 instructions
+rv32ui/beq passed: 252 instructions
+rv32ui/blt passed: 252 instructions
+rv32ui/bge passed: 270 instructions
+rv32ui/bltu passed: 277 instructions
+rv32ui/bgeu passed: 295 instructions
+rv32ui/lui passed: 26 instructions
+rv32ui/auipc passed: 20 instructions
+RiscvTestsSim passed: 40 upstream programs, 11748 instructions
+
+running (fork) minicpu.RiscvTestsSim ../riscv-tests a4
+rv32ui/simple passed: 2 instructions
+rv32ui/ld_st passed: 924 instructions
+rv32ui/st_ld passed: 444 instructions
+rv32ui/add passed: 426 instructions
+rv32ui/sub passed: 418 instructions
+rv32ui/and passed: 446 instructions
+rv32ui/or passed: 449 instructions
+rv32ui/slt passed: 420 instructions
+rv32ui/addi passed: 203 instructions
+rv32ui/andi passed: 159 instructions
+rv32ui/ori passed: 166 instructions
+rv32ui/slti passed: 198 instructions
+rv32ui/lw passed: 244 instructions
+rv32ui/sw passed: 475 instructions
+rv32ui/bne passed: 252 instructions
+rv32ui/jal passed: 16 instructions
+rv32ui/sll passed: 454 instructions
+rv32ui/sltu passed: 420 instructions
+rv32ui/xor passed: 448 instructions
+rv32ui/srl passed: 467 instructions
+rv32ui/sra passed: 473 instructions
+rv32ui/sltiu passed: 198 instructions
+rv32ui/xori passed: 168 instructions
+rv32ui/slli passed: 202 instructions
+rv32ui/srli passed: 211 instructions
+rv32ui/srai passed: 217 instructions
+rv32ui/lb passed: 214 instructions
+rv32ui/lh passed: 230 instructions
+rv32ui/lbu passed: 214 instructions
+rv32ui/lhu passed: 239 instructions
+rv32ui/jalr passed: 76 instructions
+rv32ui/sb passed: 415 instructions
+rv32ui/sh passed: 468 instructions
+rv32ui/beq passed: 252 instructions
+rv32ui/blt passed: 252 instructions
+rv32ui/bge passed: 270 instructions
+rv32ui/bltu passed: 277 instructions
+rv32ui/bgeu passed: 295 instructions
+rv32ui/lui passed: 26 instructions
+rv32ui/auipc passed: 20 instructions
+rv32um/mul passed: 420 instructions
+rv32um/mulh passed: 420 instructions
+rv32um/mulhsu passed: 420 instructions
+rv32um/mulhu passed: 420 instructions
+rv32um/div passed: 57 instructions
+rv32um/divu passed: 58 instructions
+rv32um/rem passed: 57 instructions
+rv32um/remu passed: 57 instructions
+RiscvTestsSim passed: 48 upstream programs, 13657 instructions
+
+running (fork) minicpu.RiscvTestsSim ../riscv-tests a5
+rv32ui/simple passed: 2 instructions
+rv32ui/ld_st passed: 924 instructions
+rv32ui/st_ld passed: 444 instructions
+rv32ui/add passed: 426 instructions
+rv32ui/sub passed: 418 instructions
+rv32ui/and passed: 446 instructions
+rv32ui/or passed: 449 instructions
+rv32ui/slt passed: 420 instructions
+rv32ui/addi passed: 203 instructions
+rv32ui/andi passed: 159 instructions
+rv32ui/ori passed: 166 instructions
+rv32ui/slti passed: 198 instructions
+rv32ui/lw passed: 244 instructions
+rv32ui/sw passed: 475 instructions
+rv32ui/bne passed: 252 instructions
+rv32ui/jal passed: 16 instructions
+rv32ui/sll passed: 454 instructions
+rv32ui/sltu passed: 420 instructions
+rv32ui/xor passed: 448 instructions
+rv32ui/srl passed: 467 instructions
+rv32ui/sra passed: 473 instructions
+rv32ui/sltiu passed: 198 instructions
+rv32ui/xori passed: 168 instructions
+rv32ui/slli passed: 202 instructions
+rv32ui/srli passed: 211 instructions
+rv32ui/srai passed: 217 instructions
+rv32ui/lb passed: 214 instructions
+rv32ui/lh passed: 230 instructions
+rv32ui/lbu passed: 214 instructions
+rv32ui/lhu passed: 239 instructions
+rv32ui/jalr passed: 76 instructions
+rv32ui/sb passed: 415 instructions
+rv32ui/sh passed: 468 instructions
+rv32ui/beq passed: 252 instructions
+rv32ui/blt passed: 252 instructions
+rv32ui/bge passed: 270 instructions
+rv32ui/bltu passed: 277 instructions
+rv32ui/bgeu passed: 295 instructions
+rv32ui/lui passed: 26 instructions
+rv32ui/auipc passed: 20 instructions
+rv32um/mul passed: 420 instructions
+rv32um/mulh passed: 420 instructions
+rv32um/mulhsu passed: 420 instructions
+rv32um/mulhu passed: 420 instructions
+rv32um/div passed: 57 instructions
+rv32um/divu passed: 58 instructions
+rv32um/rem passed: 57 instructions
+rv32um/remu passed: 57 instructions
+RiscvTestsSim passed: 48 upstream programs, 13657 instructions
+CPU checks passed. Neither M core inferred multiply, divide or modulo cells.
+CPU regression exit code 0

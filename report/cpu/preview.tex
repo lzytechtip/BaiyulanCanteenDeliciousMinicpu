@@ -1,0 +1,15 @@
+% !TeX program = xelatex
+% Run from report/cpu. Only this wrapper owns the page style.
+\documentclass[UTF8,a4paper,fontset=fandol,11pt]{ctexart}
+\usepackage[margin=24mm,top=23mm,bottom=23mm,headheight=15pt]{geometry}
+\usepackage{amsmath,booktabs,graphicx,tikz,url}
+\definecolor{CPUHeading}{HTML}{14364C}
+\ctexset{section={format=\Large\bfseries\color{CPUHeading},beforeskip=0pt,afterskip=10pt},
+  subsection={format=\large\bfseries\color{CPUHeading},beforeskip=4pt,afterskip=7pt}}
+\pagestyle{myheadings}
+\markright{\small\color{CPUHeading}SI100B\quad / \quad miniCPU\qquad \textsf{CPU CORE}\quad / \quad 设计与验证}
+\newcommand{\CPUReportBreak}{\clearpage}
+\setlength{\parskip}{3pt}
+\begin{document}
+\input{core.tex}
+\end{document}

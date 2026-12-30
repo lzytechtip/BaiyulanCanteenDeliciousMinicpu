@@ -1,0 +1,372 @@
+% CPU chapter. UTF-8, XeLaTeX with Chinese support.
+% Preamble: \usepackage{amsmath,booktabs,graphicx,tikz,url}
+% This file has no external figures, page style, bibliography or document environment.
+\begingroup
+\setlength{\emergencystretch}{2em}
+\providecommand{\CPUReportBreak}{\par\medskip}
+\definecolor{CpuInk}{HTML}{163B55}
+\definecolor{CpuTeal}{HTML}{006A69}
+\definecolor{CpuMist}{HTML}{E9F4F3}
+\definecolor{CpuRust}{HTML}{A14319}
+\newcommand{\cpuh}[1]{\par\smallskip\noindent{\bfseries\color{CpuTeal}#1}\par\nobreak}
+\newcommand{\cpucap}[1]{\par\smallskip{\centering\small\color{CpuInk}#1\par}\medskip}
+\newcommand{\cpufigname}[2]{\refstepcounter{figure}\label{fig:siCPU-#1}\cpucap{图~\thefigure\quad #2}}
+\newcommand{\cputabname}[2]{\refstepcounter{table}\label{tab:siCPU-#1}\cpucap{表~\thetable\quad #2}}
+\newcommand{\cpuboxstart}{\par\medskip\noindent\begin{minipage}{\linewidth}\centering\small
+  \renewcommand{\arraystretch}{1.16}\setlength{\tabcolsep}{4pt}}
+\newcommand{\cpuboxend}{\end{minipage}\par}
+\section{CPU 核设计与验证}\label{sec:siCPU-core}
+本组用 SpinalHDL 描述 32 位处理器，用 Verilator 执行生成的 Verilog。
+基础验收使用单周期核 A1。A2 将相同的 13 条指令分成五级执行，A3 补齐课程规定的
+37 条整数指令。A4 和 A5 从 A3 分别扩展机器模式和执行性能。以下以一条指令在
+\texttt{commit.valid} 有效时完成提交为准，区分取指、访存和提交三个时刻。
+
+\subsection{单周期数据通路与控制}
+复位后 PC 为 0。指令总线按字节给出 PC，并在当拍返回 32 位指令。译码器检查
+\texttt{opcode}、\texttt{funct3} 和适用的 \texttt{funct7}。寄存器堆有两个异步读口和一个同步写口。
+读 \texttt{x0} 恒得零，写 \texttt{x0} 在写使能处被拦截。复位重置 PC，不逐个清空寄存器 RAM。
+
+\cpuboxstart
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,>=stealth,thick,font=\small,
+  block/.style={draw=CpuInk,rounded corners=2pt,minimum height=0.87cm,minimum width=1.72cm,
+    fill=CpuInk!5,align=center,text=CpuInk},
+  sel/.style={block,fill=CpuMist,draw=CpuTeal,text=CpuTeal},
+  data/.style={->,draw=CpuInk},feedback/.style={->,draw=CpuTeal},
+  ctrl/.style={->,dashed,draw=CpuRust},lbl/.style={fill=white,inner sep=1.5pt,font=\footnotesize}]
+\node[block,minimum width=1.1cm] (pc) at (0,0) {PC};
+\node[block] (im) at (2.15,0) {指令存储器};
+\node[block] (rf) at (5.1,0) {寄存器堆\\$32\times32$};
+\node[sel,minimum width=1.28cm] (sel) at (7.35,-1.15) {选 B};
+\node[block] (alu) at (9.7,0) {ALU};
+\node[block] (dm) at (12.4,0) {数据存储器};
+\node[sel] (wb) at (15.05,0) {选写回值};
+\node[block] (imm) at (5.1,-2.35) {立即数};
+\node[sel] (npc) at (2.15,1.95) {PC $+4$ 与选择};
+\node[block] (cmp) at (5.1,1.95) {比较与目标};
+\node[block,draw=CpuRust,fill=CpuRust!5,text=CpuRust] (dec) at (9.7,1.95) {控制译码};
+\draw[data] (pc)--(im);
+\draw[data] (im)--node[lbl,above]{索引}(rf);
+\draw[data] (3.55,0) |- (imm);
+\draw[data] (rf)--node[lbl,above]{rs1}(alu);
+\draw[data] (rf.south) |- node[lbl,near end,above]{rs2}(sel);
+\draw[data] (imm)-| (sel);
+\draw[data] (sel)-| (alu);
+\draw[data] (alu)--node[lbl,above]{地址}(dm);
+\draw[data] (dm)--node[lbl,above]{读出}(wb);
+\draw[data] (10.95,0) -- (10.95,-1.22) -| ([xshift=-3mm]wb.south);
+\draw[data] (5.92,-1.15) --(5.92,-1.78) -- node[lbl]{rs2 写数据}(12.4,-1.78) --(dm);
+\draw[data] (rf)--(cmp);
+\draw[data] (cmp)--(npc);
+\draw[feedback] (npc)-|(pc);
+\draw[data] (0.72,0) -- (0.72,1.22) -| (npc.south);
+\draw[data] (0.72,1.22) -- (0.72,2.65) -| (cmp.north);
+\draw[feedback] (npc.north) --(2.15,3.05) --node[lbl]{PC $+4$}(15.05,3.05)--(wb);
+\draw[feedback] (wb.south) --(15.05,-3.2)--node[lbl]{rd 写回}(3.95,-3.2) --(3.95,-0.32)--([yshift=-3.2mm]rf.west);
+\draw[ctrl] (3.55,0) --(3.55,1.01) -| (8.35,1.95)--(dec);
+\draw[ctrl] (dec)--node[lbl,right]{运算}(alu);
+\draw[ctrl] (dec)-| node[lbl,near start,above]{读写使能}(dm);
+\end{tikzpicture}}
+\cpufigname{path}{A1 主数据通路。蓝线传数据，绿线回送结果，虚线示意控制。目标为 PC 加偏移。}
+\cpuboxend
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llllll@{}}
+\toprule
+指令组 & 操作数 B & 运算或判定 & 数据口 & 写回源 & 下一 PC\\
+\midrule
+\texttt{add sub and or slt} & rs2 & 对应 ALU 运算 & 无 & ALU & $P+4$\\
+\texttt{addi andi ori slti} & I 型 & 对应 ALU 运算 & 无 & ALU & $P+4$\\
+\texttt{lw} & I 型 & 基址加偏移 & 读 & 读出字 & $P+4$\\
+\texttt{sw} & S 型 & 基址加偏移 & 写四字节 & 无 & $P+4$\\
+\texttt{bne} & rs2 & 两源不等 & 无 & 无 & 成立取 $P+B$\\
+\texttt{jal} & --- & 无条件转移 & 无 & $P+4$ & $P+J$\\
+\bottomrule
+\end{tabular*}
+\cputabname{control}{基础核控制选择。$P$ 为本条 PC，分支不成立时顺序执行。B、J 为字节偏移。}
+\cpuboxend
+
+\cpuh{控制信号与边界条件}
+\texttt{aluUsesImm} 选择 rs2 或符号扩展后的立即数，\texttt{aluOp} 选择运算。
+\texttt{slt} 与 \texttt{slti} 作有符号比较。B、J 型重排指令中的偏移字段，最低位补零。
+\texttt{regWrite} 只有在指令写寄存器、目的寄存器非零且
+$\mathrm{run}=\neg\mathrm{stall}\land\neg\mathrm{reset}$ 时生效。访存也受 run 限制。
+\texttt{sw} 的 \texttt{wmask} 为 1111，非写周期为 0000。未识别编码不写寄存器或存储器。
+停机字 \texttt{0x00100073} 由宿主识别，核内不按断点异常处理。
+
+
+\CPUReportBreak
+\subsection{从单周期到五级流水线}
+A2 在相邻级之间保存 PC、指令、有效位和下一级需要的操作数与控制信号。
+一条指令是否有效由 \texttt{valid} 决定。无效槽即使留有旧数据，也不能参与前递、引起跳转或访问存储器。
+图~\ref{fig:siCPU-pipe} 中，寄存器写回在 WB，数据口读写在 MEM，两者可以同时属于不同指令。
+
+\cpuboxstart
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[>=stealth,thick,font=\small,
+ stage/.style={draw=CpuInk,fill=CpuInk!5,minimum width=2.55cm,minimum height=1.4cm,rounded corners=2pt,align=center},
+ msg/.style={fill=white,inner sep=1.5pt,font=\footnotesize}]
+\foreach \p/\k/\t in {0/IF/取指与 PC,3.4/ID/译码与读寄存器,6.8/EX/运算与分支,10.2/MEM/访存与字节选择,13.6/WB/寄存器写回}{
+  \node[stage] (\k) at (\p,0) {\textbf{\color{CpuInk}\k}\\\t};}
+\foreach \a/\b in {IF/ID,ID/EX,EX/MEM,MEM/WB}{\draw[->,CpuInk] (\a)--(\b);}
+\draw[->,CpuRust] (EX.north)--++(0,0.72) -| node[msg,pos=.25]{重定向并冲刷}(IF);
+\draw[->,CpuTeal] (MEM.south)--++(0,-0.58) -| node[msg,pos=.25]{优先前递}(EX);
+\draw[->,CpuTeal] (WB.south)--++(0,-1.35) -| node[msg,pos=.25]{WB 前递}([xshift=-6mm]EX.south);
+\draw[->,CpuTeal] (WB.north)--++(0,0.72)-| node[msg,pos=.25]{A5 存储数据}(MEM);
+\draw[->,CpuInk] ([xshift=6mm]WB.south)--++(0,-2.04)-| node[msg,pos=.25]{同拍读写旁路}(ID);
+\end{tikzpicture}}
+\cpufigname{pipe}{五级流水线。EX 可接收两个来源的前递数据，A5 还可在 MEM 补齐存储数据。}
+\cpuboxend
+
+\cpuh{同一寄存器有多个待写结果时，应该选哪个？}
+在 \texttt{hazards.S} 开头，两条 \texttt{addi} 先后将 3 和 7 写入 x1，随后
+\texttt{add x2,x1,x1} 同时使用两份 x1。第 5 拍，第一条位于 WB，第二条位于 MEM。
+EX 对两个源都优先选取距离更近的 MEM 结果，得到 $7+7=14$。若优先选择 WB，结果将是 6。
+前递要求目的寄存器非零，且不能把加载地址当作读回数据。
+
+当 \texttt{lw} 在 EX 而下一条指令需要在 EX 使用其结果时，PC 和 ID 保持一拍，
+EX 插入气泡。下一次推进时可用 WB 的加载数据。外部 \texttt{stall} 则冻结所有级，同时屏蔽提交与访存。
+A2 至 A4 默认顺序取指，分支成立或跳转时从 EX 重定向，清除 IF、ID 中的两条年轻指令。
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrl@{}}
+\toprule
+拍 & IF & ID & EX & MEM & WB & 本拍观察\\
+\midrule
+5 & 10 & 0C & 08 & 04 & 00 & 五级有效，双源前递\\
+7 & 18 & 14 & 10 & 0C & 08 & \texttt{lw} 后接 \texttt{add}，暂停\\
+11 & 24 & 20 & 1C & 18 & 14 & \texttt{lw} 后接 \texttt{bne}，暂停\\
+13 & 28 & 24 & 20 & --- & 1C & 分支成立，丢弃错误路径\\
+16 & 30 & 2C & 28 & --- & --- & \texttt{jal} 重定向\\
+22 & 48 & 44 & 40 & 3C & 38 & 停机字清除年轻指令\\
+24 & 48 & 44 & --- & --- & 40 & 停机字提交，数据口空闲\\
+\bottomrule
+\end{tabular*}
+\cputabname{trace}{A2 的 \texttt{PipelineSim} 日志摘录。各级列为十六进制字节 PC，横线表示无效。}
+\cpuboxend
+
+\cpuh{A3 的指令覆盖与访存}
+在基础 13 条上增加 3 条高位加载及间接跳转指令（LUI、AUIPC、JALR），
+5 条分支、6 条窄访存、5 条寄存器运算和 5 条立即数运算，共 37 条。
+JALR 将目标最低位置零。字节地址低两位选择小端通道，例如地址 6 写半字时掩码为
+\texttt{1100}。LB、LH 按符号扩展，LBU、LHU 补零。半字和字要求自然对齐。
+
+\CPUReportBreak
+\subsection{自写测试与预期结果的来源}
+下表给出 \path{sw/tests/hazards.S} 全文及 GCC 工具链输出的机器字。源文件中的两个标号分别对应地址 \texttt{0x28} 和 \texttt{0x34}。
+测试台从地址 0 装入程序，清零数据区及 x1 至 x31。指令与数据存储器各为 4 KiB。
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rlll@{}}
+\toprule
+PC & 机器字 & 汇编指令 & 手算或预期行为\\
+\midrule
+\ttfamily 00 & \texttt{00300093} & \texttt{addi x1,x0,3} & $\mathrm{x1}=3$\\
+\ttfamily 04 & \texttt{00408093} & \texttt{addi x1,x1,4} & $\mathrm{x1}=7$\\
+\ttfamily 08 & \texttt{00108133} & \texttt{add x2,x1,x1} & $\mathrm{x2}=14$\\
+\ttfamily 0C & \texttt{00202023} & \texttt{sw x2,0(x0)} & $M[0]=14$\\
+\ttfamily 10 & \texttt{00002183} & \texttt{lw x3,0(x0)} & $\mathrm{x3}=14$\\
+\ttfamily 14 & \texttt{00118233} & \texttt{add x4,x3,x1} & $\mathrm{x4}=21$\\
+\ttfamily 18 & \texttt{00402223} & \texttt{sw x4,4(x0)} & $M[4]=21$\\
+\ttfamily 1C & \texttt{00402283} & \texttt{lw x5,4(x0)} & $\mathrm{x5}=21$\\
+\ttfamily 20 & \texttt{00029463} & \texttt{bne x5,x0,taken} & 分支到 \texttt{0x28}\\
+\ttfamily 24 & \texttt{00502423} & \texttt{sw x5,8(x0)} & 应跳过\\
+\ttfamily 28 & \texttt{00c0036f} & \texttt{taken: jal x6,target} & $\mathrm{x6}=44$，到 \texttt{0x34}\\
+\ttfamily 2C & \texttt{00100f93} & \texttt{addi x31,x0,1} & 应跳过\\
+\ttfamily 30 & \texttt{00602423} & \texttt{sw x6,8(x0)} & 应跳过\\
+\ttfamily 34 & \texttt{001303b3} & \texttt{target: add x7,x6,x1} & $\mathrm{x7}=51$\\
+\ttfamily 38 & \texttt{00402003} & \texttt{lw x0,4(x0)} & 读数据，丢弃写回\\
+\ttfamily 3C & \texttt{00100013} & \texttt{addi x0,x0,1} & x0 保持零\\
+\ttfamily 40 & \texttt{00100073} & \texttt{.word 0x00100073} & 首个停机字\\
+\ttfamily 44 & \texttt{00102423} & \texttt{sw x1,8(x0)} & 停机后不得写入\\
+\ttfamily 48 & \texttt{00100073} & \texttt{.word 0x00100073} & 不应提交\\
+\bottomrule
+\end{tabular*}
+\cputabname{asm}{以十六进制表示 PC 和机器字。$M[a]$ 指数据存储器字节地址 $a$ 处的 32 位字。}
+\cpuboxend
+
+\cpuh{手算与实测}
+JAL 在 \texttt{0x28} 保存下一条地址 \texttt{0x2C}，即十进制 44。由此可预期
+x7 为 51。三条可能破坏 $M[8]$ 的写指令分别位于分支后、跳转后和停机字后。
+A1、A2 实测 x1 至 x7 依次为 7、14、14、21、21、44、51，x31 为 0。地址 0、4、8 处的字依次为
+14、21、0，通过全部 11 项手算断言。
+
+A1 提交 14 条，用 14 拍。表~\ref{tab:siCPU-trace} 中 A2 用 24 拍，其中 4 拍用于填充，
+两次加载等待共 2 拍，两次重定向共 4 拍。停机冲刷不延长停机字自身的提交时间。
+
+\cpuh{独立参考模型如何发现错误}
+\texttt{CoreModel} 按指令字独立译码。每次有效提交，测试台比较 PC、机器字、目的寄存器、
+写回值及访存地址、掩码和有效字节。流水线先记录 MEM 总线事务，在下一次有效推进时与
+WB 对齐，暂停不移动记录。若不符，输出程序名、指令位置、寄存器或地址、预期与实际值。
+停机后再冻结三拍，检查全部寄存器和 1024 个数据字。x0 的物理槽预置
+\texttt{0xDEADBEEF}，末尾检查该值未变，防止恒零读口掩盖错误写入。
+
+
+\CPUReportBreak
+\subsection{自研乘除单元与机器模式}
+\cpuh{从每拍一位到每拍两位}
+A4 的 \texttt{MulDiv.scala} 用同一个 64 位工作寄存器保存部分积或余数与商。乘法以低位选择加数，
+高半部加法保留第 33 位进位，再整体右移。恢复余数除法每次移入被除数的一位，若试减产生借位便保留试减前的值。
+两者都迭代 32 次。EX 启动时锁存已前递的操作数，等待期间保持 IF、ID、EX，较老的
+MEM、WB 指令继续完成，避免反复写存储器。结果就绪后通过正常写回通路提交。
+
+A5 的 \texttt{FastMulDiv.scala} 将常规迭代次数减至 16。加上启动拍，常规乘除指令的额外等待从
+33 拍减到 17 拍，快速除法路径仅等 1 拍。下表给出硬件每轮的选择依据。
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllll@{}}
+\toprule
+Booth 窗口 & 000、111 & 001、010 & 011、100 & 101、110\\
+部分积 & 0 & $+A$ & 分别为 $+2A,-2A$ & $-A$\\
+\midrule
+除法试减 & $T<D$ & $D\le T<2D$ & $2D\le T<3D$ & $3D\le T$\\
+商的下一组 & 00 & 01 & 10 & 11\\
+\bottomrule
+\end{tabular*}
+\cputabname{radix}{基 4 乘除法选择。$A$ 为被乘数，$D$ 为非零除数的幅值，$T$ 为移入两位后的试余数。}
+\cpuboxend
+
+乘法用相邻三位组成重叠窗口，初始在乘数最低位右侧补零，每轮移动两位。
+MUL 取低半部，MULH、MULHSU、MULHU 分别按有符号乘有符号、有符号乘无符号、无符号乘无符号取高半部。
+若无符号乘数最高位为 1，按有符号重编码会少算 $2^{32}A$，故在累加前补回这项。
+
+除法在幅值上并行试减 $D,2D,3D$，取不借位的最大商位 $q$，新余数为 $T-qD$。
+商向零截断，非零余数跟随被除数符号。除零、除数幅值为二次幂或被除数幅值较小时走快速路径。
+操作数与有无符号模式相同的 DIV/REM 或 DIVU/REMU 可复用商余。硬件以移位和加减实现，
+仅独立的 Scala 参考模型使用大整数乘除和取余运算。
+
+\cpuh{用边界值核对八条 M 指令}
+自写 \texttt{machine\_0} 先算 $-9\times7=-63$ 并写到地址 4，再除以 7 得 $-9$，对 7 取余得 $-2$。
+仿真读到 x3、x4、x5 分别为 $-63,-9,-2$。有符号最小值除以 $-1$ 得
+\texttt{0x80000000}，余数为 0。无符号除零得到全 1 的商，余数保留原始位串
+\texttt{0xFFFFFFF7}。A4、A5 单元测试分别通过 4744、8840 组运算，另检查暂停与复位恢复。
+
+\cpuh{A4 中断如何避免重复执行}
+A4 实现六种 CSR 读改写形式、ECALL、非法 CSR 陷入和 MRET。外部、软件、定时器中断依次降优先级。
+七种非零输入组合分别在乘法前和乘法中触发。前者将十进制 PC 24 存入 \texttt{mepc}，
+返回后重做乘法。后者等乘法完成，返回 PC 28 执行存储。14 个场景均只向地址 0 写入一次
+$7\times7=49$。A5 沿用 A3 接口，无中断输入，保留 A4 供机器模式实验。
+
+\cpuh{一次测试台故障的定位与修复}
+A4 早期的机器状态测试在读取 \texttt{io\_commit\_pc} 时中止。报错指向测试台用 \texttt{Int}
+直接读取 32 位无符号信号。改用 \texttt{toLong.toInt} 保留原始位串后，逐项复查提交序列和陷入原因，
+ECALL、非法 CSR 与中断返回均通过。
+
+\CPUReportBreak
+\subsection{A5 的控制流优化与性能测量}
+\cpuh{减少错误取指与无效等待}
+A5 用 PC 的第 7 至 2 位索引 64 个两位饱和计数器，复位为弱不跳转。IF 用当前分支立即数计算目标，
+将预测方向随指令传到 EX。实际跳转时计数器加一，否则减一，到边界即保持。只有有效推进才训练。
+预测错误时丢弃 IF、ID，恢复到实际目标或顺序地址。测试把两条分支放在字节地址 8 和 264，
+使其竞争同一计数器。无暂停和两档随机暂停下均观察到三次误预测，错误路径没有写存储器或提交乘法。
+
+对于连续的 \texttt{lw x3,0(x1)} 和 \texttt{sw x3,512(x1)}，存储数据到 MEM 才需要，
+可从 WB 直接前递给字节选择器。若加载结果用作存储地址，仍需在 EX 之前等一拍。
+定向测试同时验证了半字、字节通道以及两个源同时依赖加载的情形。
+
+当程序改写即将执行的代码时，A5 的 \texttt{FENCE.I} 在 EX 清除两条年轻指令，从屏障的下一地址重新取指。
+\texttt{FenceSim} 令两条总线共享一块 RAM，将屏障后第一或第二条指令从存储改成写 x10 的加法。
+全程顺序执行，排除跳转冲刷的影响。64 次运行均只发生一次补丁写入，x10 最终等于 42。
+
+\cpuh{对比方法与结果}
+\texttt{BenchmarkSim} 对两核使用同一批汇编产物和初始数据，每项复位后计时，不插入外部暂停。
+从首次推进计到停机字提交，包含流水线填充。每指令周期数为总拍数除以提交数。
+另以 30\% 的概率暂停 A5 复核结果，暂停运行不计入下表。
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+程序 & 提交数 & A4 拍数 & A5 拍数 & A5 CPI & 预测命中率 & 等频加速比\\
+\midrule
+Fibonacci 第 40 项 & 205 & 287 & 213 & 1.039 & 95.00\% & 1.35\\
+复制 512 字节 & 515 & 901 & 523 & 1.016 & 98.44\% & 1.72\\
+最大公约数 & 145 & 2051 & 609 & 4.200 & 92.86\% & 3.37\\
+$4\times4$ 矩阵乘法 & 672 & 2914 & 1812 & 2.696 & 71.43\% & 1.61\\
+12 个数递归快排 & 361 & 623 & 538 & 1.490 & 63.74\% & 1.16\\
+\midrule
+合计 & 1898 & 6776 & 3695 & 1.947 & --- & 1.83\\
+\bottomrule
+\end{tabular*}
+\cputabname{perf}{同一程序的提交数一致。命中率只计条件分支。加速比取 A4 拍数与 A5 拍数之比。}
+\cpuboxend
+
+\cpuboxstart
+\resizebox{.96\linewidth}{!}{%
+\begin{tikzpicture}[x=0.016cm,y=0.74cm,font=\small]
+\foreach \y/\name/\total in {1/A4/901,0/A5/523}{
+  \node[anchor=east,text=CpuInk] at (-8,\y) {\textbf{\name}};
+  \fill[CpuInk] (0,\y-.32) rectangle (519,\y+.32);
+  \node[white] at (259.5,\y) {515 条提交 $+$ 4 拍填充};
+  \node[anchor=west] at (\total+4,\y) {\total\ 拍};}
+\fill[CpuTeal] (519,.68) rectangle (647,1.32);
+\node[white] at (583,1) {等待 128};
+\fill[CpuRust] (647,.68) rectangle (901,1.32);
+\node[white] at (774,1) {误预测 254};
+\fill[CpuRust] (519,-.32) rectangle (523,.32);
+\node[anchor=west,text=CpuRust] at (637,0) {仅剩 2 次误预测，共 4 拍};
+\end{tikzpicture}}
+\cpufigname{copy}{复制程序的周期构成。存储前递省 128 拍，少 125 次误预测再省 250 拍。}
+\cpuboxend
+
+最大公约数循环用相同操作数连续求商和余数，复用收益最大。快排的分支依赖输入数据，
+命中率较低。五项总周期减少 45.5\%，不能据此外推板上时钟频率或应用帧率。
+
+Yosys 0.66 对 xc7 的核级映射估算 A3、A4、A5 分别为 992、1982、2111 个 LC，均未使用 DSP。
+核尚未实现非对齐访问拆分与完整特权架构。A5 未接入 SoC，预测取指及写数据前递的半周期时序尚待 Vivado 验证。
+
+
+\CPUReportBreak
+\subsection{验证范围、调试与复现}
+\cpuh{从定向用例到整核回归}
+基础程序中，\texttt{arith.S} 将 2047 与 $-2048$ 相加，预期 x4 为 $-1$，实测为
+\texttt{0xFFFFFFFF}。\texttt{mem.S} 以 \texttt{0x100} 为基址、偏移 $-4$ 存入 $-2048$，
+实测地址 \texttt{0xFC} 为 \texttt{0xFFFFF800}。\texttt{x0.S} 覆盖 ALU、加载和跳转写零寄存器，
+预期与实测一致，地址 \texttt{0x44} 为 0。三项在 A1 分别通过 16、17、10 个手算断言。
+随机程序使用固定种子 42，加入可终止循环、远距离跳转和随机暂停。
+
+\cpuboxstart
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrl@{}}
+\toprule
+核 & 仿真入口 & 定向 & 生成 & 提交数 & 上游通过数\\
+\midrule
+A1 & \texttt{CoreSim} & 10 & 200 & 24659 & 未运行\\
+A2 & \texttt{PipelineSim} & 10 & 200 & 24659 & 未运行\\
+A3 & \texttt{PipelineSim rv32i} & 9 & 221 & 34626 & 40/40\\
+A4 & \texttt{MachineSim} & 9 & 234 & 37081 & 48/48\\
+A5 & \texttt{PerformanceSim} & 9 & 234 & 37081 & 48/48\\
+\bottomrule
+\end{tabular*}
+\cputabname{verify}{本地定向及生成程序全部通过。提交数不含单独运行的上游测试与专项测试。}
+\cpuboxend
+
+上游选取 40 个 rv32ui 程序，排除 fence、fence\_i、ma\_data，A4、A5 另跑全部 8 个 rv32um。
+保留上游指令测试与宏，用本组启动退出头文件和链接脚本适配测试台，以 x3 为全 1 判断通过。
+SymbiYosys 在 2 拍内检查 ALU，9 拍内检查 A3、A5 的总线、暂停、停机与 x0 约束，
+36 和 20 拍内分别检查 A4、A5 乘除握手。这些结论限于所述深度，算术结果另由仿真核对。
+
+
+
+
+\cpuh{复现步骤}
+在仓库根目录执行以下命令。上游测试仓库需预先检出文末所列版本。
+第一条可单独复跑表~\ref{tab:siCPU-trace}。完整脚本依次生成五个顶层，执行有界检查、
+仿真及 Yosys 结构检查。省略上游目录时只运行本地检查。
+{\small
+\begin{verbatim}
+sbt "minicpu/runMain minicpu.PipelineSim"
+bash hw/spinal/minicpu/check.sh ../riscv-tests
+\end{verbatim}
+}
+本次在主分支 \texttt{ca40d11} 上复跑，使用 Windows MSYS2、JDK 17、sbt 1.10.2、SpinalHDL 1.12.3、Verilator 5.050、
+RISC-V GCC 16.1。课程要求的 Linux 与 JDK 21 环境尚未复跑。工具依赖见核目录的 README。
+
+日志摘录见 \path{report/cpu/evidence.txt}。手算期望写在汇编文件的
+\texttt{\# expect:} 行，生成程序由参考模型逐条给出期望。复跑时检查仿真通过标记及进程退出码。
+
+\cpuh{分工、资料与 AI 使用}
+\texttt{lzytechtip} 提供 A1 基础核及系统集成，\texttt{mopemooe} 负责 A2 至 A5 的流水线、
+指令扩展、性能优化及相关核级验证。OpenAI Codex 辅助设计、生成和调试硬件与测试代码，
+执行回归、整理结果并撰写本节。依据为 SI100B 项目说明第 2、3、5、6 节及
+RISC-V 手册的 RV32I、M、Zicsr、Zifencei 和机器模式章节（\url{https://docs.riscv.org/reference/isa/}）。
+上游用例来自 \url{https://github.com/riscv-software-src/riscv-tests}，版本 \texttt{61d7d48}。
+\par\endgroup
