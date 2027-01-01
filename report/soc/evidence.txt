@@ -1,0 +1,209 @@
+SI100B miniCPU | SoC simulations | hardware, tests and programs as in ca40d11 | seed 42
+WSL, JDK 17, SpinalHDL 1.12.3, Verilator 5.032, riscv-none-elf-gcc 15.2.0
+Console output of every SoC simulation, without SpinalHDL's own messages. Each ran as its own process;
+BoardTopSim and BootSim were run in parts (the word after the name).
+
+== soc.BoardTopSim single   exit=0, 65s
+single core, fib, sw=  1: LEDs   1, display 00000001 within 68 cycles
+single core, fib, sw=  2: LEDs   2, display 00000001 within 68 cycles
+single core, fib, sw= 10: LEDs  10, display 00000037 within 136 cycles
+single core, fib, sw= 20: LEDs  20, display 00001a6d within 204 cycles
+single core, fib, sw= 47: LEDs  47, display b11924e1 within 408 cycles
+single core, fib, sw=255: LEDs 255, display 06b77ee2 within 1564 cycles
+single core, fib, sw=  0: LEDs   0, display 00000000 within 1088 cycles
+single core, fib, sw=  3: LEDs   3, display 00000002 within 68 cycles
+BoardTopSim fib passed on the single core
+single core, led_halt: halted, display FFFFAAAA with the halt dot, within 68 cycles
+BoardTopSim led_halt passed on the single core
+single core, echo: 256 bytes echoed back in order; LEDs FF, display 00000100
+BoardTopSim echo passed on the single core
+single core, buttons: all 32 combinations of S0..S4 shown on the LEDs and the display
+BoardTopSim buttons passed on the single core
+single core, tone: 40 samples of the sawtooth played in order
+BoardTopSim tone passed on the single core
+single core, play: 600 samples played in order, 17 requests of 64
+BoardTopSim play passed on the single core
+BoardTopSim passed
+
+== soc.SocSim   exit=0, 95s
+single core: led_halt halted after 13 cycles
+SocSim single core passed
+pipeline core: led_halt halted after 18 cycles
+SocSim pipeline core passed
+rv32i core: led_halt halted after 18 cycles
+SocSim rv32i core passed
+SocSim unified layout, unified/copy_exec passed on the rv32i core: 43 instructions (39 from the RAM) in 66 cycles, 5 expectations, 0 bytes sent to the UART
+SocSim unified layout, unified/data passed on the rv32i core: 58 instructions (54 from the RAM) in 89 cycles, 7 expectations, 0 bytes sent to the UART
+SocSim unified layout, unified/led_halt passed on the rv32i core: 13 instructions (9 from the RAM) in 21 cycles, 5 expectations, 0 bytes sent to the UART
+SocSim unified layout, c/hello passed on the rv32i core: 24029 instructions (24025 from the RAM) in 36816 cycles, 3 expectations, 183 bytes sent to the UART
+SocSim passed
+
+== soc.MemoryMapSim   exit=0, 9s
+MemoryMapSim passed
+
+== soc.UnifiedMemoryMapSim   exit=0, 25s
+UnifiedMemoryMapSim passed with ROM 1024 bytes, RAM 65536 bytes
+UnifiedMemoryMapSim passed with ROM 256 bytes, RAM 2048 bytes
+UnifiedMemoryMapSim passed
+
+== soc.BoardTopSim pipeline   exit=0, 69s
+pipeline core, fib, sw=  1: LEDs   1, display 00000001 within 68 cycles
+pipeline core, fib, sw=  2: LEDs   2, display 00000001 within 68 cycles
+pipeline core, fib, sw= 10: LEDs  10, display 00000037 within 136 cycles
+pipeline core, fib, sw= 20: LEDs  20, display 00001a6d within 272 cycles
+pipeline core, fib, sw= 47: LEDs  47, display b11924e1 within 544 cycles
+pipeline core, fib, sw=255: LEDs 255, display 06b77ee2 within 1972 cycles
+pipeline core, fib, sw=  0: LEDs   0, display 00000000 within 1564 cycles
+pipeline core, fib, sw=  3: LEDs   3, display 00000002 within 136 cycles
+BoardTopSim fib passed on the pipeline core
+pipeline core, led_halt: halted, display FFFFAAAA with the halt dot, within 68 cycles
+BoardTopSim led_halt passed on the pipeline core
+pipeline core, echo: 256 bytes echoed back in order; LEDs FF, display 00000100
+BoardTopSim echo passed on the pipeline core
+pipeline core, buttons: all 32 combinations of S0..S4 shown on the LEDs and the display
+BoardTopSim buttons passed on the pipeline core
+pipeline core, tone: 40 samples of the sawtooth played in order
+BoardTopSim tone passed on the pipeline core
+pipeline core, play: 600 samples played in order, 17 requests of 64
+BoardTopSim play passed on the pipeline core
+BoardTopSim passed
+
+== soc.UartPortSim   exit=0, 6s
+board: clockDivider 26, 216 cycles per bit, 115741 baud
+UartPortSim passed: 300 bytes received and 200 sent at random
+
+== soc.Ps2PortSim   exit=0, 19s
+Ps2PortSim passed: 902 good frames of 1000 random ones received in order
+
+== soc.MsTimerSim   exit=0, 26s
+MsTimerSim passed with 2 cycles per millisecond
+MsTimerSim passed with 7 cycles per millisecond
+MsTimerSim passed with 16 cycles per millisecond
+MsTimerSim passed with 25000 cycles per millisecond
+MsTimerSim passed
+
+== soc.SevenSegmentSim   exit=0, 8s
+SevenSegmentSim passed
+
+== soc.AudioPwmSim   exit=0, 38s
+AudioPwmSim passed with sampleDivider 256, depth 4: 194 samples played, 33 refused
+AudioPwmSim passed with sampleDivider 700, depth 16: 301 samples played, 241 refused
+AudioPwmSim passed with sampleDivider 3125, depth 512: 648 samples played, 5 refused
+AudioPwmSim passed
+
+== soc.VgaTextSim   exit=0, 12s
+VgaTextSim: empty memory: timing and all pixels right
+VgaTextSim: one A: timing and all pixels right
+VgaTextSim: all characters and colours, random cells: timing and all pixels right
+VgaTextSim: scroll 0, changing to 1 in the middle of the picture: timing and all pixels right
+VgaTextSim: scroll 1, changing to 2 in the middle of the picture: timing and all pixels right
+VgaTextSim: scroll 2, changing to 3 in the middle of the picture: timing and all pixels right
+VgaTextSim: scroll 3, changing to 17 in the middle of the picture: timing and all pixels right
+VgaTextSim: scroll 17, changing to 31 in the middle of the picture: timing and all pixels right
+VgaTextSim: scroll 31, changing to 0 in the middle of the picture: timing and all pixels right
+VgaTextSim passed
+
+== soc.BoardTopSim rv32i   exit=0, 168s
+rv32i core, fib, sw=  1: LEDs   1, display 00000001 within 68 cycles
+rv32i core, fib, sw=  2: LEDs   2, display 00000001 within 68 cycles
+rv32i core, fib, sw= 10: LEDs  10, display 00000037 within 136 cycles
+rv32i core, fib, sw= 20: LEDs  20, display 00001a6d within 272 cycles
+rv32i core, fib, sw= 47: LEDs  47, display b11924e1 within 544 cycles
+rv32i core, fib, sw=255: LEDs 255, display 06b77ee2 within 1972 cycles
+rv32i core, fib, sw=  0: LEDs   0, display 00000000 within 1564 cycles
+rv32i core, fib, sw=  3: LEDs   3, display 00000002 within 136 cycles
+BoardTopSim fib passed on the rv32i core
+rv32i core, led_halt: halted, display FFFFAAAA with the halt dot, within 68 cycles
+BoardTopSim led_halt passed on the rv32i core
+rv32i core, echo: 256 bytes echoed back in order; LEDs FF, display 00000100
+BoardTopSim echo passed on the rv32i core
+rv32i core, buttons: all 32 combinations of S0..S4 shown on the LEDs and the display
+BoardTopSim buttons passed on the rv32i core
+rv32i core, tone: 40 samples of the sawtooth played in order
+BoardTopSim tone passed on the rv32i core
+rv32i core, play: 600 samples played in order, 17 requests of 64
+BoardTopSim play passed on the rv32i core
+rv32i core, play, PC late: 600 samples played in order, 25 requests of 64
+BoardTopSim play with a late PC passed on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim fib_table   exit=0, 13s
+unified layout, rv32i core, fib_table, sw=  1: LEDs   1, display 00000001 within 68 cycles
+unified layout, rv32i core, fib_table, sw=  2: LEDs   2, display 00000001 within 68 cycles
+unified layout, rv32i core, fib_table, sw= 10: LEDs  10, display 00000037 within 68 cycles
+unified layout, rv32i core, fib_table, sw= 20: LEDs  20, display 00001a6d within 68 cycles
+unified layout, rv32i core, fib_table, sw= 47: LEDs  47, display b11924e1 within 68 cycles
+unified layout, rv32i core, fib_table, sw=255: LEDs 255, display 06b77ee2 within 68 cycles
+unified layout, rv32i core, fib_table, sw=  0: LEDs   0, display 00000000 within 68 cycles
+unified layout, rv32i core, fib_table, sw=  3: LEDs   3, display 00000002 within 68 cycles
+BoardTopSim fib_table passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BootSim breaks   exit=0, 124s
+the program from the bitstream runs after power-up
+ordinary bytes do not restart it
+43 breaks from 14.0 to 1000.0 bits: each starts the bootloader once
+BootSim passed
+
+== soc.BootSim images   exit=0, 55s
+an image of 65536 bytes and one of 36 bytes loaded, the rest of the RAM is zero
+BootSim passed
+
+== soc.BootSim refused   exit=0, 31s
+6 wrong lengths and 6 flipped bits refused
+transfers that stopped halfway given up at the next break
+BootSim passed
+
+== soc.BoardTopSim boot   exit=0, 178s
+unified layout, rv32i core, bootloader: hello loaded from the shell, printed on the serial port and halted
+unified layout, rv32i core, bootloader: fib_table loaded after the halt
+unified layout, rv32i core, bootloader: the shell loaded again and working
+BoardTopSim boot passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim vga   exit=0, 46s
+unified layout, rv32i core, vga: colour bars, character table and 11 typed lines read off the VGA pins
+BoardTopSim vga passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim tetris   exit=0, 148s
+unified layout, rv32i core, tetris: 12 pieces placed, 3 rows cleared, score 790
+BoardTopSim tetris passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim keyboard   exit=0, 64s
+unified layout, rv32i core, keyboard: every character, the modifier keys and the named keys typed on the PS/2 pins and read off the VGA pins
+BoardTopSim keyboard passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim shell   exit=0, 90s
+unified layout, rv32i core, shell: right and wrong commands typed on the PS/2 pins, answers read off the VGA pins
+BoardTopSim shell passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim shell_edit   exit=0, 86s
+unified layout, rv32i core, shell editing: lines edited and the history used on the PS/2 pins, read off the VGA pins
+BoardTopSim shell_edit passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim tetris_time   exit=0, 206s
+unified layout, rv32i core, tetris time: falling, held keys, landing, the end and a new game checked on the VGA pins
+BoardTopSim tetris_time passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim shell_color   exit=0, 66s
+unified layout, rv32i core, shell colours: colours, clear and help typed on the PS/2 pins and read off the VGA pins
+BoardTopSim shell_color passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim shell_time   exit=0, 95s
+unified layout, rv32i core, shell time: uptime shows 162 ms; sleep 200 and led took 265.7 ms, sleep 300 and led 365.6 ms
+unified layout, rv32i core, shell time: uptime, sleep and beep checked against the clock and the audio pin
+BoardTopSim shell_time passed in the unified layout on the rv32i core
+BoardTopSim passed
+
+== soc.BoardTopSim snake   exit=0, 162s
+unified layout, rv32i core, snake: steered to the food twice
+unified layout, rv32i core, snake: played on the PS/2 pins, watched on the VGA pins
+BoardTopSim snake passed in the unified layout on the rv32i core
+BoardTopSim passed

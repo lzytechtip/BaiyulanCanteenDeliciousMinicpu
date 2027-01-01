@@ -353,6 +353,7 @@ sw/                           跑在 miniCPU 上的程序
 ├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout、延时、蜂鸣）、vga.c（屏幕当终端）、
 │                             keyboard.c（扫描码翻译成按键）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
+report/                       课程报告（LaTeX）：main.tex 是总报告，cpu/、soc/ 是各章，生成方法见 report/README.md
 reference/
 ├── EGo1.xdc                  EGo1 官方引脚约束（包含板上所有外设）
 ├── Ego1_UserManual_v2.2.pdf  EGo1 用户手册

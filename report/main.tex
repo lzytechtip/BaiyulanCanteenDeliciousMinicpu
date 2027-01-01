@@ -1,0 +1,114 @@
+% !TeX program = xelatex
+% The group's report. Build: make -C report (or: cd report && tectonic main.tex)
+\documentclass[UTF8,a4paper,fontset=fandol,11pt]{ctexart}
+\usepackage[margin=24mm,top=23mm,bottom=23mm,headheight=15pt]{geometry}
+\usepackage{amsmath,booktabs,graphicx,tikz,url}
+\usepackage[hidelinks,bookmarksnumbered]{hyperref}
+\graphicspath{{soc/img/}}
+\definecolor{ReportHeading}{HTML}{14364C}
+\definecolor{ReportTodo}{HTML}{C00000}
+\ctexset{section={format=\Large\bfseries\color{ReportHeading},afterskip=10pt},
+  subsection={format=\large\bfseries\color{ReportHeading},beforeskip=8pt,afterskip=7pt}}
+\pagestyle{myheadings}
+\markright{\small\color{ReportHeading}SI100B\quad / \quad miniCPU\quad / \quad 设计与验证报告}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{2em}
+\setcounter{tocdepth}{2}
+% Everything still to be filled in is marked with \todo. Before submitting: grep -rn 'todo{' report
+\newcommand{\todo}[1]{{\color{ReportTodo}【待填：#1】}}
+\newcommand{\CPUReportBreak}{\par\medskip}
+
+\begin{document}
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\centering
+\vspace*{45mm}
+{\Huge\bfseries\color{ReportHeading} miniCPU 设计与验证报告\par}
+\vspace{8mm}
+{\Large SI100B 2026 Fall\quad EE Part Project\par}
+\vspace{25mm}
+{\large
+\renewcommand{\arraystretch}{1.6}
+\begin{tabular}{rl}
+组号 & \todo{组号}\\
+组员 & \todo{姓名、学号}\\
+路线 & HDL（SpinalHDL）\\
+开发板 & EGo1（Xilinx Artix-7 \texttt{xc7a35tcsg324-1}）\\
+日期 & 2027 年 1 月
+\end{tabular}\par}
+\end{titlepage}
+\hypersetup{pageanchor=true}
+
+\tableofcontents
+\clearpage
+
+\section{概述}
+我们选择 HDL 路线，用 SpinalHDL 写了一颗 RISC-V CPU，并把它放到 EGo1 开发板上运行。
+报告按下面的顺序展开：第~\ref{sec:siCPU-core} 节讲 CPU 核，从 13 条指令的单周期核到五级流水线和扩展指令；
+第~\ref{sec:asm} 节讲 Python 汇编器；第~\ref{sec:soc} 节讲存储器、外设和上板；最后是分工、参考资料和 AI 使用说明。
+
+CPU 核有五个版本，文中用 A1 到 A5 称呼：A1 是单周期核，用于基础验收；A2 是 13 条指令的五级流水线；
+A3 补齐课程要求的 37 条指令，是 SoC 默认使用的核；A4 加入乘除法和中断；A5 加入分支预测等性能优化。
+A4 和 A5 目前只做了仿真，没有上板。
+
+\begin{table}[htbp]
+\centering\small
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{@{}p{.2\linewidth}p{.32\linewidth}p{.42\linewidth}@{}}
+\toprule
+Bonus 项目 & 完成情况 & 说明和验证\\
+\midrule
+完整 RV32I 整数指令 & 37 条，A3 & 第~\ref{sec:siCPU-core} 节，通过 40 个上游测试\\
+RV32M 乘除法 & 8 条，乘法器和除法器都是自研，A4、A5 & 第~\ref{sec:siCPU-core} 节，通过 8 个上游测试\\
+流水线 & 五级，有前递、暂停和冲刷，A2 起 & 第~\ref{sec:siCPU-core} 节，逐周期记录见表~\ref{tab:siCPU-trace}\\
+FPGA 上板 & CPU 上板、外设交互 & 第~\ref{sec:soc} 节，实测见表~\ref{tab:soc-board}\\
+工程实践 & SpinalHDL、Git、Vivado Tcl 脚本、一条命令回归、RISC-V GCC、\LaTeX{} 报告
+  & \path{hw/vivado/soc/}、\path{sw/Makefile}、\path{hw/spinal/minicpu/check.sh}、\path{report/}\\
+\bottomrule
+\end{tabular}
+\caption{完成的 Bonus 项目。}
+\end{table}
+
+\clearpage
+\input{cpu/core.tex}
+
+\clearpage
+% The assembler chapter goes into asm/asm.tex, starting with \section{Python 汇编器}\label{sec:asm}.
+\IfFileExists{asm/asm.tex}{\input{asm/asm.tex}}{%
+\section{Python 汇编器}\label{sec:asm}
+\todo{汇编器的整体设计、测试程序、预期与实测结果、已知问题。写好后放到 report/asm/asm.tex，会自动替换这一页}}
+
+\clearpage
+\input{soc/soc.tex}
+
+\section{分工、参考资料与 AI 使用说明}
+\subsection{分工}
+\begin{itemize}
+\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item \texttt{lzytechtip} \todo{姓名}：单周期核 A1，SoC、外设、板级顶层、板上程序和上板测试，报告第~\ref{sec:soc} 节和整合。
+\item \texttt{mopemooe} \todo{姓名}：流水线核 A2 到 A5 及其验证，报告第~\ref{sec:siCPU-core} 节。
+\item \todo{姓名}：Python 汇编器，报告第~\ref{sec:asm} 节。
+\end{itemize}
+
+\subsection{参考资料}
+CPU 部分的资料列在第~\ref{sec:siCPU-core} 节末尾。其余部分参考或使用了：
+\begin{itemize}
+\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item 课程的《项目要求与评分标准》，依元素的《EGo1 用户手册》v2.2 和官方引脚约束 \texttt{EGo1.xdc}。
+\item SpinalHDL 官方文档和工程模板（\url{https://github.com/SpinalHDL/SpinalHDL}）。串口收发直接使用它的库 \texttt{UartCtrl}，
+  FIFO 和时钟原语的封装也来自它的库。break 重启、寄存器接口和其余外设控制器是我们自己写的。
+\item 助教的 GCCNone（\url{https://github.com/liyuxuan3003/GCCNone}），用来编译 GCC 15.2.0 和 C 库 picolibc 1.8.10。
+\item VGA 字模来自 \texttt{u\_vga16} 字体，许可证写在 \path{hw/spinal/soc/VgaFont.scala} 开头。
+\end{itemize}
+
+\subsection{AI 使用说明}
+\begin{itemize}
+\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item 单周期核、SoC、板上程序和对应的测试：使用 Claude Code 辅助设计、写代码、写测试和调试，相关提交记录中都有标注。
+  Vivado 综合、下载和板上操作由组员完成。
+\item 流水线核 A2 到 A5：使用 OpenAI Codex，具体见第~\ref{sec:siCPU-core} 节末尾。
+\item 报告：第~\ref{sec:siCPU-core} 节由 OpenAI Codex 辅助撰写，再用 Google Antigravity 中的 Gemini 润色文字，由 Claude Code 对照原稿核对；
+  其余部分由 Claude Code 根据代码、提交记录和仿真日志辅助撰写。
+\item \todo{汇编器部分的 AI 使用情况}
+\end{itemize}
+\end{document}
