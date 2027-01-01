@@ -16,15 +16,12 @@
 \newcommand{\socboxend}{\end{minipage}\par}
 
 \section{SoC 与 FPGA 上板}\label{sec:soc}
-CPU 核对外只有取指和读写数据两组总线，它不知道总线另一头接的是什么。
-这一章讲核以外的部分：存储器和外设怎么接到总线上，整个系统怎么放到 EGo1 开发板上运行，
-以及我们怎么确认它是对的。上一章的 A1、A2、A3 三种核端口相同，都可以装进这个 SoC，
-生成 Verilog 时用一个参数选择，默认是 A3。
+CPU 核只会取指令和读写数据，光有它，板子上什么也看不到。
+这一章讲我们怎么给它接上存储器和外设，让它在 EGo1 上跑起来，最后能接上键盘和显示器玩贪吃蛇。
 
 \subsection{整体结构}
-硬件分成三层。最里面是 Core，只管执行指令。中间的 SoC 加上存储器、地址译码和各个外设控制器。
-最外面的 BoardTop 处理和板子有关的事：产生时钟和复位、同步开关和按键、扫描数码管、连接引脚。
-这样分的好处是，换核不用动外设，仿真时也可以只测其中一层。
+硬件分三层：Core 执行指令；SoC 把 Core、存储器和外设连起来；BoardTop 管板子上的事，比如时钟、复位和引脚。
+A1、A2、A3 三种核的接口一样，可以随便换，默认用 A3。
 
 \socboxstart
 \resizebox{\linewidth}{!}{%
@@ -70,140 +67,62 @@ CPU 核对外只有取指和读写数据两组总线，它不知道总线另一�
 \draw[->,SocRust] (vga)--(pv);
 \draw[->,SocRust] (pk)--(ps2);
 \end{tikzpicture}}
-\socfigname{arch}{系统结构。图中画的是哈佛布局，统一布局把两块存储器换成 Boot ROM 和一块双端口 RAM。}
+\socfigname{arch}{系统结构。图中是跑基础测试时的样子，跑 C 程序时两块存储器换成一块启动 ROM 和一块 RAM。}
 \socboxend
 
-板上的晶振是 100 MHz。单周期核要在一拍里走完取指、读寄存器、运算、读存储器和写回，
-10 ns 不够用，所以用 MMCM 把时钟降到 25 MHz，流水线核目前也用这个频率。
-MMCM 刚上电时输出的时钟还不稳定，BoardTop 会让 SoC 一直处于复位，直到 MMCM 给出锁定信号再过两拍。
+板上的时钟是 100 MHz，单周期核一拍要做完一整条指令，来不及，所以降到了 25 MHz。流水线核暂时也用这个频率。
 
-\subsection{存储器与地址表}
-程序用普通的 \texttt{lw}、\texttt{sw} 访问外设，每个外设寄存器占一个地址。
-外设都放在地址空间的最顶端，从 \texttt{0xFFFFF800} 开始，这样用 \texttt{x0} 加一个负的 12 位立即数就能访问，
-例如 \texttt{lw x1,-2044(x0)} 读开关。13 条基础指令里没有 \texttt{lui}，这个安排让基础程序也能操作外设。
+\subsection{存储器和外设}
+程序访问外设和访问内存一样，都用 \texttt{lw} 和 \texttt{sw}，只是地址不同。比如往 \texttt{FFFFF800} 写一个数，LED 就会亮。
 
 \socboxstart
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lll@{}}
 \toprule
 地址 & 内容 & 说明\\
 \midrule
-\multicolumn{3}{@{}l}{\textbf{哈佛布局}（默认，和课程模板一致，运行基础测试程序）}\\
-\texttt{00000000}--\texttt{00000FFF} & 指令存储器 4 KB & 只能取指\\
-\texttt{00000000}--\texttt{00000FFF} & 数据存储器 4 KB & 只能读写，初值为 0\\
-\midrule
-\multicolumn{3}{@{}l}{\textbf{统一布局}（运行 C 程序）}\\
-\texttt{00000000}--\texttt{000003FF} & Boot ROM 1 KB & 启动代码和 bootloader，只读\\
-\texttt{00010000}--\texttt{0001FFFF} & RAM 64 KB & 代码和数据都在这里，可取指、可读写\\
-\midrule
-\multicolumn{3}{@{}l}{\textbf{外设}（两种布局相同）}\\
-\texttt{FFFF0000}--\texttt{FFFF1FFF} & VGA 字符内存 8 KB & 只写，每个字符占 2 字节\\
 \texttt{FFFFF800} & LED & 低 16 位\\
-\texttt{FFFFF804} & 开关 & 只读，低 8 位\\
-\texttt{FFFFF808} & 数码管 & 32 位，显示成 8 位十六进制\\
-\texttt{FFFFF80C}、\texttt{810} & UART 数据、状态 & 状态位：收到字节、可以发送、被串口重启过\\
-\texttt{FFFFF814} & 按键 & 只读，低 5 位\\
-\texttt{FFFFF818}、\texttt{81C} & 音频数据、FIFO 空位 & 写入一个 8 位采样\\
-\texttt{FFFFF820} & VGA 滚动 & 屏幕第一行显示字符内存的哪一行\\
-\texttt{FFFFF824}、\texttt{828} & 键盘数据、线路状态 & 只读，后者用来查故障\\
-\texttt{FFFFF82C} & 毫秒定时器 & 只读\\
+\texttt{FFFFF804}、\texttt{FFFFF814} & 开关、按键 & 只读\\
+\texttt{FFFFF808} & 数码管 & 显示 8 位十六进制数\\
+\texttt{FFFFF80C}、\texttt{FFFFF810} & 串口数据、状态 & 115200 波特，\texttt{printf} 从这里输出\\
+\texttt{FFFFF818}、\texttt{FFFFF81C} & 音频数据、剩余空位 & 每秒播放 8000 个采样\\
+\texttt{FFFF0000} 起 8 KB & VGA 字符内存 & 80$\times$30 个字符，16 种颜色，只写\\
+\texttt{FFFFF820} & VGA 滚动 & 改一个数就能滚屏，不用搬数据\\
+\texttt{FFFFF824}、\texttt{FFFFF828} & 键盘数据、线路状态 & 读到的是扫描码，由程序翻译成字符\\
+\texttt{FFFFF82C} & 定时器 & 上电以来的毫秒数\\
 \bottomrule
 \end{tabular*}
-\soctabname{map}{地址表，均为十六进制。表中没有的地址读出 0，写入被忽略。}
+\soctabname{map}{外设地址表（十六进制）。}
 \socboxend
 
-CPU 核要求存储器在给出地址的同一拍返回数据。FPGA 里的块 RAM（BRAM）要等到时钟沿才输出，
-所以哈佛布局的两块存储器用查找表搭成，可以当拍读出。查找表搭的 RAM 很占资源，
-C 程序变大以后，原来的 16 KB 快要用完了，于是统一布局的 RAM 换成了 64 KB 的 BRAM，并让它在时钟的\emph{下降沿}工作：
-前半拍送地址，下降沿取数，后半拍数据返回。在 CPU 看来仍然是当拍有效，核不用修改，访存也没有变慢。
-代价是地址必须在半拍（20 ns）内稳定。流水线核的地址直接来自寄存器，可以满足；
-单周期核的地址要先经过 ALU，所以统一布局只配合流水线核使用。
+存储器有两种接法。跑基础测试时和课程模板一样，指令和数据各 4 KB，都从地址 0 开始。
+跑 C 程序时换成一块 64 KB 的 RAM，代码和数据放在一起，从 \texttt{00010000} 开始。
 
-\subsection{外设}
-LED、开关、数码管和按键只是简单的寄存器，其余几个外设各有一个控制器。
+这块 RAM 有个麻烦：CPU 要求给出地址的当拍就拿到数据，而 FPGA 里的块 RAM 要等时钟沿才给数据。
+我们的办法是让 RAM 在时钟的下降沿工作，前半拍送地址，后半拍拿数据。这样 CPU 不用改，也不会变慢，
+只是地址必须在半拍（20 ns）内准备好。
 
-\soch{串口}
-使用 SpinalHDL 自带的 \texttt{UartCtrl}，收发两侧各加一个 16 字节的 FIFO，波特率 115200，8 个数据位，无校验，1 个停止位。
-程序发送前先查“可以发送”位，接收前先查“收到字节”位。C 程序的 \texttt{printf} 就从这里输出。
+\subsection{不用 Vivado 也能换程序}
+程序原本写死在比特流里，改一行代码就要重新综合。所以我们写了一个 bootloader（\path{sw/boot/boot.S}），
+放在地址 0 的一小块 ROM 里。电脑运行 \path{sw/host/load.py}，先让板子重启进 bootloader，再把程序从串口发过去，
+校验没问题就开始运行，小程序大约一秒就能换好。就算 CPU 卡在死循环里也能这样重启。
 
-\soch{VGA 文字显示}
-输出 640$\times$480 的画面，共 80 列 30 行字符，每个字符 8$\times$16 像素，有 16 种颜色。
-程序只要把字符和颜色写进字符内存，硬件会不停地按“算出位置、读字符、读字模、选颜色”的顺序画到屏幕上。
-像素时钟直接用 SoC 的 25 MHz，标准值是 25.175 MHz，慢 0.7\%，显示器可以接受，也省去了跨时钟域的处理。
-滚屏时只需要修改滚动寄存器，不用搬动整屏数据。
-
-\soch{键盘}
-USB 键盘插在板上，由板载的 PIC24 单片机转换成 PS/2 信号。PS/2 时钟只有十几 kHz，
-我们把它当作普通输入来采样，滤掉短于 1.28~$\mu$s 的毛刺，在下降沿读数据，
-并检查每一帧的校验位和停止位，不合格的帧直接丢弃。硬件交给程序的是扫描码，翻译成字符由 C 代码完成。
-
-\soch{音频和定时器}
-板上没有声卡芯片，音频口前面是一个低通滤波器。硬件每秒从 FIFO 中取出 8000 个 8 位采样，
-用采样值决定脉冲宽度（PWM），滤波后就是声音。定时器每 25000 拍加一，正好是 1 毫秒。
-
-\subsection{用串口换程序}
-程序写在比特流里，换一次程序就要重新综合，太慢。统一布局因此在 Boot ROM 里放了一个 bootloader
-（\path{sw/boot/boot.S}，348 字节）。电脑先把串口线拉低一段时间，这种信号叫 break，正常的字节不会出现这么长的低电平。
-硬件检测到 break 结束后复位 CPU 和外设寄存器，CPU 从地址 0 重新开始，接下来：
-\begin{enumerate}
-\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
-\item 板子发送 \texttt{BOOT}，表示准备好了；
-\item 电脑发送起始字节 \texttt{0x55}、程序长度、程序内容和 CRC-32 校验值；
-\item 校验正确时，板子回复 \texttt{K}，把 RAM 的其余部分清零，跳到程序开头运行。
-  长度不对回复 \texttt{L}，校验不对回复 \texttt{C}，程序都不会运行。
-\end{enumerate}
-CPU 卡在死循环里或者已经停机时也能这样重启。电脑端的脚本是 \path{sw/host/load.py}，送一个小程序大约一秒。
-
-\subsection{运行在板上的程序}
-基础演示是 \path{sw/programs/fib.S}，只用 13 条基础指令：从开关读入 $n$，计算第 $n$ 个斐波那契数，
-显示在数码管上，然后回到开头重新读开关。
-
-更大的程序用 C 编写，由 RISC-V GCC 和 picolibc 编译。\path{sw/crt/} 里是我们写的启动代码和外设函数。
-上板后默认运行命令行程序 \texttt{shell}，用键盘输入，在显示器上输出，可以读写外设和内存、计时、发声，
-还能启动贪吃蛇和俄罗斯方块。外设交互的演示用的就是它。
+平时板子上跑的是我们用 C 写的命令行，可以点灯、读开关、放声音，还能玩贪吃蛇和俄罗斯方块。
 
 \socboxstart
 \includegraphics[width=.43\linewidth]{shell.png}\hspace{.03\linewidth}
 \includegraphics[width=.43\linewidth]{tetris.png}
-\socfigname{screen}{命令行（左）和俄罗斯方块（右）。画面由板级仿真从 VGA 引脚的信号还原得到，不是板上照片。}
+\socfigname{screen}{命令行和俄罗斯方块。这是仿真时从 VGA 引脚还原出的画面，不是照片。}
 \socboxend
 
-\subsection{测试方法与结果}
-测试都用 SpinalHDL 的仿真框架加 Verilator。每个部件先单独测试，
-再把整个 BoardTop 连起来，只看引脚。预期结果有三种来源：
-\begin{itemize}
-\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
-\item 用 Scala 另写的参考模型。存储器和外设寄存器每一拍都和模型比较，VGA 画面逐个像素比较。
-\item 写在程序开头的 \texttt{expect:} 行，是手算的寄存器、LED、数码管和串口输出。
-\item 仿真里的“外部设备”。测试代码扮演电脑、键盘和显示器，按协议逐位收发信号，再检查收到的内容。
-\end{itemize}
-结果不一致时，仿真会立即停止，并打印出错的地址或引脚、预期值和实际值。
+\subsection{测试}
+每个外设先单独仿真，和用 Scala 写的参考模型对比。然后仿真整块板子，只看引脚：
+测试代码假装成电脑、键盘和显示器，给板子发信号，再检查它的反应。
+结果不对就停下来，打印出错的位置、预期值和实际值。
 
-\soch{一个完整的例子：fib.S}
-表~\ref{tab:soc-fibcode} 是程序全文和机器码，预期值按 $F_0=0$、$F_1=1$、$F_{i+2}=F_i+F_{i+1}$ 递推，超过 32 位的部分舍去。
-\texttt{BoardTopSim} 依次拨动开关，像人看数码管那样从扫描信号里读出 8 位数字，和预期值比较。
+以斐波那契程序 \path{sw/programs/fib.S} 为例。它从开关读入 $n$，算出第 $n$ 项，显示在数码管上，只用了 13 条基础指令。
+预期值按递推公式计算，只保留低 32 位。三种核的仿真结果都和预期一致：
 
 \socboxstart
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rlll@{}}
-\toprule
-PC & 机器码 & 汇编指令 & 作用\\
-\midrule
-\texttt{00} & \texttt{80402083} & \texttt{start: lw x1,-2044(x0)} & 读开关，$n$\\
-\texttt{04} & \texttt{80102023} & \texttt{sw x1,-2048(x0)} & LED 显示 $n$\\
-\texttt{08} & \texttt{00000113} & \texttt{addi x2,x0,0} & $a=F_0$\\
-\texttt{0C} & \texttt{00100193} & \texttt{addi x3,x0,1} & $b=F_1$\\
-\texttt{10} & \texttt{00000213} & \texttt{addi x4,x0,0} & $i=0$\\
-\texttt{14} & \texttt{0140006f} & \texttt{jal x0,check} & 先判断，$n=0$ 时不进循环\\
-\texttt{18} & \texttt{003102b3} & \texttt{step: add x5,x2,x3} & $t=a+b$\\
-\texttt{1C} & \texttt{00018113} & \texttt{addi x2,x3,0} & $a=b$\\
-\texttt{20} & \texttt{00028193} & \texttt{addi x3,x5,0} & $b=t$\\
-\texttt{24} & \texttt{00120213} & \texttt{addi x4,x4,1} & $i=i+1$\\
-\texttt{28} & \texttt{fe1218e3} & \texttt{check: bne x4,x1,step} & $i\ne n$ 时继续\\
-\texttt{2C} & \texttt{80202423} & \texttt{sw x2,-2040(x0)} & 数码管显示 $F_n$\\
-\texttt{30} & \texttt{fd1ff06f} & \texttt{jal x0,start} & 重新读开关\\
-\bottomrule
-\end{tabular*}
-\soctabname{fibcode}{\texttt{fib.S} 全文。程序在板上一直运行，所以没有停机字。}
-\medskip
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrr@{}}
 \toprule
 开关 $n$ & 0 & 1 & 2 & 3 & 10 & 20 & 47 & 255\\
@@ -212,99 +131,64 @@ PC & 机器码 & 汇编指令 & 作用\\
 仿真 & \texttt{0} & \texttt{1} & \texttt{1} & \texttt{2} & \texttt{37} & \texttt{1A6D} & \texttt{B11924E1} & \texttt{06B77EE2}\\
 \bottomrule
 \end{tabular*}
-\soctabname{fib}{数码管显示的值（十六进制，省略部分前导 0）。A1、A2、A3 三种核的结果相同。}
+\soctabname{fib}{数码管显示的值（十六进制）。}
 \socboxend
 
-\soch{全部 SoC 仿真}
-表~\ref{tab:soc-sims} 列出各项仿真，写报告时在主分支 \texttt{ca40d11} 上全部重新运行过，都通过并正常退出。
-日志摘录在 \path{report/soc/evidence.txt}。
+写报告时我们把 SoC 的仿真全部重跑了一遍，都通过了，输出在 \path{report/soc/evidence.txt}。
 
-\socboxstart
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lp{.72\linewidth}@{}}
-\toprule
-仿真 & 检查内容和结果\\
-\midrule
-\texttt{MemoryMapSim} & 哈佛布局：直接驱动总线，定向加随机访问，逐拍比较\\
-\texttt{UnifiedMemoryMapSim} & 统一布局：同上，ROM 和 RAM 取两组不同大小各测一遍\\
-\texttt{SocSim} & 三种核停机后状态不再变化。统一布局运行 \texttt{hello.c}，24029 条指令，串口输出 183 字节，与预期逐字相同\\
-\texttt{UartPortSim} & 边界值、FIFO 写满、双向随机收发，电脑一侧的波特率最多偏 2\%\\
-\texttt{VgaTextSim} & 每拍检查同步信号，整幅画面逐像素比较，在画面中途改变滚动值\\
-\texttt{Ps2PortSim} & 1000 个随机帧中 902 个正确帧全部按顺序收到，坏帧被丢弃\\
-\texttt{AudioPwmSim} & 逐拍比较，并从脉冲宽度还原采样\\
-\texttt{MsTimerSim} & 逐拍检查，包括从最大值回到 0\\
-\texttt{SevenSegmentSim} & 从扫描信号读回 8 位数字和小数点\\
-\texttt{BootSim} & 43 种长度的 break，装满 64 KB 的程序，6 种错误长度，6 处单比特错误，传输中断\\
-\texttt{BoardTopSim} & 只看引脚：fib、按键、串口回显、音频、VGA、键盘、命令行、两个游戏、换程序\\
-\bottomrule
-\end{tabular*}
-\soctabname{sims}{SoC 部分的仿真。}
-\socboxend
-
-\subsection{上板过程与实测}
-\texttt{BoardTopVerilog} 把程序的机器码直接写进生成的 \texttt{BoardTop.v}，所以 Vivado 只需要这一个文件和引脚约束 \texttt{BoardTop.xdc}。
-约束中的引脚对照官方的 \texttt{EGo1.xdc} 填写。三个自写的 Tcl 脚本分别完成构建、下载和写入 Flash：
-\path{build.tcl} 依次综合、布局布线并输出报告，时序不满足时报错，不生成比特流；
-\path{program.tcl} 通过 JTAG 下载，断电后丢失；\path{flash.tcl} 写进板上的 SPI Flash，以后上电自动运行。
-
-单周期核最先上板，运行 \texttt{fib.S}，拨动开关，数码管显示对应的斐波那契数。
-之后换成 A3 流水线核，逐个加入外设，每加一个都先通过仿真，再到板上试。表~\ref{tab:soc-board} 是板上记录到的结果。
+\subsection{上板}
+综合和下载用自己写的 Tcl 脚本完成，在 \path{hw/vivado/soc/}。最先上板的是单周期核，跑斐波那契程序，
+拨开关，数码管就显示对应的结果。之后换成 A3 流水线核，一个一个加外设。板上试过的有：
 
 \socboxstart
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lp{.76\linewidth}@{}}
 \toprule
 项目 & 板上结果\\
 \midrule
-C 程序 & \texttt{hello} 从串口打印出预期的 5 行\\
-串口换程序 & 连续 9 次全部成功，包括从死循环和停机状态重启\\
-64 KB RAM & 两份 64 KB 随机数据送入后没有变化；对其中 60 KB 反复读写 6 遍，没有错误\\
-定时器 & 电脑计时 28338 ms，板上读数 28341 ms\\
-音频 & 电脑通过串口送数据，播放了一首 140 秒的歌\\
-VGA、键盘 & 显示器画面正常，\texttt{shell} 和贪吃蛇可以用键盘操作\\
+C 程序 & \texttt{hello.c} 从串口打印出预期的 5 行\\
+串口换程序 & 连续换了 9 次，都成功\\
+64 KB RAM & 送入两份 64 KB 随机数据，都没有出错\\
+定时器 & 电脑计时 28338 ms，板子计时 28341 ms\\
+音频 & 放完了一首 140 秒的歌\\
+VGA 和键盘 & 命令行和贪吃蛇都能正常使用\\
 \bottomrule
 \end{tabular*}
-\soctabname{board}{开发过程中的板上实测记录。}
+\soctabname{board}{板上实测。}
 \socboxend
 
-资源方面，加入 VGA 时 Vivado 报告用掉 31\% 的 LUT 和 3.5 块 BRAM，最差时序余量（WNS）为 16.8 ns。
-后来 RAM 换成 BRAM，按容量计算又占 16 块，芯片共有 50 块。
+加完 VGA 时，整个设计用了 31\% 的 LUT，时序余量 16.8 ns。
 
-\subsection{调试经过}
-\soch{开关和 LED 的顺序反了}
-做热身项目（斐波那契计算器）的引脚约束时，我们照着板上丝印的编号接线，结果和官方约束文件的位序正好相反。
-改成对照 \texttt{EGo1.xdc} 逐个核对后解决，之后新增的引脚都按这个办法检查。
+\subsection{踩过的坑}
+\soch{开关和 LED 接反了}
+一开始我们照着板子上印的编号写引脚约束，结果顺序和官方文件正好相反。后来所有引脚都对着官方的 \texttt{EGo1.xdc} 核对。
 
-\soch{键盘的扫描码和资料不一样}
-网上常见的 PS/2 键码表是第二套扫描码，可是在板上按 Caps Lock，收到的是 \texttt{14}，F1 是 \texttt{07}，和表对不上。
-我们让数码管显示最近收到的 4 个字节，对照几个按键后确认，PIC24 发出的是第三套扫描码，于是翻译表按第三套来写。
+\soch{键盘的键码和网上查到的不一样}
+网上常见的是第二套扫描码，但板上按 Caps Lock 收到 \texttt{14}，按 F1 收到 \texttt{07}，都对不上。
+把收到的字节显示在数码管上对照之后，才发现板子发的是第三套。
 
-\soch{收不到 Shift 的松开码}
-在板上单独按一下 Shift，只收到按下的扫描码，收不到松开码，程序不知道它什么时候松开。Ctrl 则完全没有反应。
-为了分清是键盘没有发，还是硬件收到后丢掉了，我们加了一个“键盘线路”寄存器，记录时钟脉冲数和最近收到的 11 位，坏帧也算在内。
-结果这时线上一位数据都没有，说明 PIC24 没有发送。最后在软件里绕过：见到松开码之前，Shift 只对紧接着的一个键有效。
+\soch{Shift 按下去就“松不开”}
+单独按一下 Shift，程序收不到它松开的信号。我们不确定是键盘没发，还是硬件弄丢了，就加了一个寄存器，把线上收到的每一位都记下来。
+结果线上什么都没有，是板子上负责转换键盘信号的芯片没有发。最后在程序里绕开：收到松开信号之前，Shift 只管紧接着的一个键。
 
-\subsection{已知问题}
+\subsection{还没解决的问题}
 \begin{itemize}
 \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
-\item 板上收不到 Ctrl 键，原因如上。目前只试过一个键盘（惠普 SK-2120）。键盘接口只收不发，所以 Caps Lock 灯不会亮。
-\item SoC 中的核把 \texttt{fence.i} 当作空指令。如果程序改写紧跟在 \texttt{sw} 后面的 1 到 3 条指令，流水线执行的还是旧内容。
-  写完再跳转过去执行是正常的，bootloader 就是这样做的。
-\item A5 还没有接入 SoC，C 程序里的乘除法由软件函数完成，比较慢。
-\item 板上的 1 MB SRAM 和 SD 卡还没有使用。
+\item Ctrl 键用不了，也是因为板子没有发它的信号。我们只试过一个键盘。
+\item 程序如果改写紧跟在后面的 1 到 3 条指令，流水线执行的还是旧指令。先写完再跳过去执行就没问题。
+\item 带硬件乘除法的 A5 还没接进来，C 程序里的乘除法是用软件算的，比较慢。
 \end{itemize}
 
-\subsection{复现步骤}
-在仓库根目录运行。仿真会自动调用 \texttt{make} 编译需要的程序，\texttt{BoardTopSim} 和 \texttt{BootSim} 可以加参数只运行一部分。
+\subsection{怎么复现}
+在仓库根目录运行：
 {\small
 \begin{verbatim}
-sbt "soc/runMain soc.SocSim"                    # 其他仿真只需替换类名
-sbt "soc/runMain soc.BoardTopSim rv32i"         # 板级仿真，A3 核运行基础程序
-sbt "soc/runMain soc.BoardTopVerilog single"    # 生成 Verilog：A1 核，fib.S
-sbt "soc/runMain soc.BoardTopVerilog unified"   # 生成 Verilog：A3 核，shell
+sbt "soc/runMain soc.SocSim"                    # 其他仿真换个名字就行
+sbt "soc/runMain soc.BoardTopSim rv32i"         # 整块板子的仿真
+sbt "soc/runMain soc.BoardTopVerilog single"    # 生成 Verilog：单周期核，fib
+sbt "soc/runMain soc.BoardTopVerilog unified"   # 生成 Verilog：流水线核，命令行
 vivado -mode batch -source hw/vivado/soc/build.tcl
 vivado -mode batch -source hw/vivado/soc/program.tcl
-python sw/host/load.py COM3 c/hello --terminal  # 通过串口换程序
 \end{verbatim}
 }
-\noindent 本次仿真环境为 WSL、JDK 17、sbt 1.10.2、SpinalHDL 1.12.3、Verilator 5.032 和 RISC-V GCC 15.2.0。
-课程指定的 JDK 21 尚未测试。工具的安装方法见仓库根目录的 \texttt{README.md}。
+\noindent 我们用的是 WSL、JDK 17、Verilator 5.032 和 RISC-V GCC 15.2.0，还没试过课程要求的 JDK 21。安装方法见 \texttt{README.md}。
 \par\endgroup
