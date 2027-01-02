@@ -34,16 +34,18 @@ import scala.collection.mutable
 //      LEDs and the display. 10b edits lines and uses the history, 10c tries the colours, clear
 //      and help; 10d uptime, sleep and beep against the clock and the audio pin; 10e snake,
 //      steered to the food by what the screen shows; 10f tetris, every pixel compared with TetrisModel while
-//      pieces are placed until rows are full, 10g its times, keys that are held, and the end of a game. Saved as
-//      shell*.png, snake*.png and tetris*.png.
+//      pieces are placed until rows are full, 10g its times, keys that are held, and the end of a game; 10h
+//      the music player, with a simulated PC (MusicPc) that starts late and damages some blocks: every sample
+//      must still come out of the audio pin, and the bars on the screen show the pitch; 10i its keys. Saved as
+//      shell*.png, snake*.png, tetris*.png and music*.png.
 //  11. The bootloader, with the shell as the program in the bitstream: the PC sends a break and loads
 //      sw/c/hello.c (which halts), then sw/unified/fib_table.S, then the shell again, which must work as after
 //      power-up. The protocol itself, with everything that can go wrong, is checked in BootSim.
 //
 // Arguments pick parts, so that they can run at the same time in several processes: a core's name for
 // 1 to 6 on that core (6b goes with rv32i), "fib_table", "vga", "keyboard", "shell", "shell_edit", "shell_color",
-// "shell_time", "snake", "tetris" and "tetris_time" (10, 10b to 10g) for 7 to 10, "boot" for 11. No arguments:
-// everything.
+// "shell_time", "snake", "tetris", "tetris_time", "music" and "music_keys" (10, 10b to 10i) for 7 to 10, "boot"
+// for 11. No arguments: everything.
 //
 // The MMCM cannot be simulated, so the SoC runs directly on clk (useMmcm = false); the reset
 // that waits for the MMCM is still there and releases two cycles after start.
@@ -61,6 +63,8 @@ object BoardTopSim extends App {
       "snake",
       "tetris",
       "tetris_time",
+      "music",
+      "music_keys",
       "boot"
     )
   val parts = if (args.isEmpty) partNames else args.toSeq
@@ -95,7 +99,9 @@ object BoardTopSim extends App {
       program: String,
       kind: CoreKind,
       layout: MemoryLayout = MemoryLayout.default,
-      cyclesPerMs: Int = cyclesPerMs
+      cyclesPerMs: Int = cyclesPerMs,
+      uartDivider: Int = uartDivider,
+      audioDivider: Int = audioDivider
   ) =
     Config.sim
       .workspacePath(workspace)
@@ -394,8 +400,8 @@ object BoardTopSim extends App {
     val image = Program.build("c/shell")
     def words(first: Int, n: Int) = (first until first + n).map(i => f" ${image(i).toLong}%08x").mkString
     command("peek 0x10000 6", "00010000:" + words(0, 4), "00010010:" + words(4, 2))
-    command("poke 0x18000 0x89ABCDEF")
-    command("peek 0x18000", "00018000: 89abcdef")
+    command("poke 0x1e000 0x89ABCDEF")
+    command("peek 0x1e000", "0001e000: 89abcdef")
     checkScreen("shell", cursor = 2)
 
     // The scan codes: letting go of Enter, Ctrl+C, a dropped frame (0x11 with the wrong parity), then Esc,
@@ -530,6 +536,7 @@ object BoardTopSim extends App {
         "beep",
         "snake",
         "tetris",
+        "music",
         "keys",
         "Numbers:"
       )
@@ -891,6 +898,205 @@ object BoardTopSim extends App {
     println(s"$what: falling, held keys, landing, the end and a new game checked on the VGA pins")
   }
 
+  // The shell's music player (sw/player/). The serial port, the audio output and the timer all run about 4 times
+  // as fast as on the board, compared with the CPU, and in nearly the same proportion to each other: 560 cycles
+  // per byte and 768 per sample instead of 2160 and 3125. So a program that loses nothing here has time to spare.
+  val musicUartDivider = 6
+  val musicAudioDivider = 3 * AudioPwm.pwmPeriod
+  val musicCyclesPerMs = 8 * musicAudioDivider
+  class MusicUser(
+      dut: BoardTop,
+      what: String,
+      songs: Seq[(String, IndexedSeq[Int])],
+      damaged: Map[(Int, Int), (Int, Boolean)] = Map.empty
+  ) extends ShellUser(dut, what) {
+    disableSimWave() // tens of millions of cycles; take this line out to look for an error
+    private val musicBitTime = UartPort.cyclesPerBit(musicUartDivider).toLong * period
+    private val received = mutable.Queue[Int]()
+    UartSerial.monitor(dut.io.uart.txd, musicBitTime, received, s"$what, uart_txd")
+    val pc = new MusicPc(dut.io.uart.rxd, received, musicBitTime, songs, damaged)
+    val (up, down, left, right, space, esc, enter) = (0x63, 0x60, 0x61, 0x6a, 0x29, 0x08, 0x5a)
+    val (n, p, minus) = (0x31, 0x4d, 0x4e)
+
+    // The levels on the audio pin since the last clear(), repeats of one level folded together.
+    val levels = mutable.ArrayBuffer[Int]()
+    private var high = 0
+    cd.onSamplings {
+      if (dut.io.audio_pwm.toBoolean) high += 1
+      else if (high > 0) {
+        if (!levels.lastOption.contains(high)) levels += high
+        high = 0
+      }
+    }
+    def waitMs(ms: Double): Unit = sleep((ms * musicCyclesPerMs * period).toLong)
+    def waitUntilMs(limit: Int, condition: => Boolean, message: => String): Unit = {
+      var ms = 0
+      while (!condition) {
+        assert(ms < limit, s"$what: after $limit ms $message")
+        waitMs(1)
+        ms += 1
+      }
+    }
+    // The levels from `from` on are those of the samples.
+    def checkLevels(from: Int, samples: Seq[Int], volume: Int, name: String): Unit = {
+      val expected = samples.map(MusicPc.level(_, volume))
+      val got = levels.slice(from, from + expected.size)
+      val wrong = got.zip(expected).indexWhere { case (a, b) => a != b }
+      assert(wrong < 0, s"$what, $name: sample $wrong plays as ${got(wrong)}, expected ${expected(wrong)}")
+      assert(got.size == expected.size, s"$what, $name: only ${got.size} of ${expected.size} samples played")
+    }
+
+    def time(blocks: Int): String = { val s = blocks * 256 / 8000; f"${s / 60}%2d:${s % 60}%02d" }
+    private val blocks = songs.map(_._2.size / 256)
+    // The texts on the screen. The bars and the progress bar are no texts.
+    def check(name: String, status: String, playing: Option[Int], chosen: Int): Array[Int] = {
+      val picture = takePicture(monitor, name, what)
+      val text = VgaMonitor.text(picture)
+      assert(text.head == " Music".padTo(79 - status.length, ' ') + status, s"$what, $name: line 0 is ${text.head}")
+      val title = playing.fold("No song")(songs(_)._1)
+      assert(text(2).startsWith(" " * 8 + title.padTo(40, ' ')), s"$what, $name: line 2 is ${text(2)}")
+      for (((song, length), i) <- songs.map(_._1).zip(blocks).zipWithIndex) {
+        val note = if (playing.contains(i)) "?" else " "
+        val expected = s"${" " * 8} $note $song".padTo(66, ' ') + time(length)
+        assert(text(15 + i) == expected, s"$what, $name: line ${15 + i} is \"${text(15 + i)}\", expected \"$expected\"")
+        val back = background(picture, 15 + i, 8)
+        assert(back == VgaTextModel.color(if (i == chosen) 7 else 0), f"$what, $name: song $i is on colour 0x$back%03x")
+      }
+      for (i <- playing) assert(text(3).takeRight(5) == time(blocks(i)), s"$what, $name: line 3 is ${text(3)}")
+      picture
+    }
+    // The heights of the 16 bars, in steps of half a character.
+    def bars(picture: Array[Int]): Seq[Int] = for (band <- 0 until 16) yield {
+      val x = (8 + 4 * band) * 8
+      val lit = (5 * 16 until 13 * 16).map(y => picture(y * 640 + x) != 0)
+      assert(!lit.dropWhile(!_).contains(false), s"$what: bar $band has a hole")
+      lit.count(identity) / 8
+    }
+
+    write("music\n")
+  }
+
+  // The PC starts late; songs to their end and on to the next, whatever happens on the line.
+  def checkMusic(dut: BoardTop, what: String): Unit = {
+    val (tone, noise) = (MusicPc.sine(32, 1000, 100), MusicPc.noise(14, seed = 1))
+    // In the second song a lost byte, a changed one, a lost header and a changed checksum.
+    val damaged = Map((1, 1) -> (100, true), (1, 4) -> (77, false), (1, 7) -> (2, true), (1, 13) -> (261, false))
+    val user = new MusicUser(dut, what, Seq("Tone" -> tone, "Noise, damaged" -> noise), damaged)
+    import user._
+    waitMs(30)
+    val waiting = VgaMonitor.text(takePicture(monitor, "music_waiting", what))
+    assert(waiting.head.endsWith("Waiting for the PC"), s"$what: without a PC line 0 is ${waiting.head}")
+    assert(waiting(15).contains("sw/host/music.py"), s"$what: without a PC line 15 is ${waiting(15)}")
+    pc.running = true
+    waitUntilMs(1000, pc.asked.size >= 2, "the board has not asked for the list again")
+    waitMs(150)
+    check("music_list", "Choose a song", playing = None, chosen = 0)
+    println(s"$what: the list arrived although the PC started late")
+
+    levels.clear()
+    pc.asked.clear()
+    keys(enter)
+    waitMs(700)
+    val picture = check("music_tone", "Playing", playing = Some(0), chosen = 0)
+    // 1000 Hz belongs to the tenth bar (875 to 1125 Hz). Its strength: 64 * 100 / 2 = 3200, 11.6 doublings.
+    val heights = bars(picture)
+    assert(heights(9) == 15, s"$what: the bar at 1000 Hz is ${heights(9)} high, expected 15")
+    assert(heights.patch(9, Nil, 1).forall(_ <= 4), s"$what: other bars rise with a pure tone: $heights")
+    assert(dut.io.led.toInt == 0x1fff, f"$what: the level meter shows 0x${dut.io.led.toInt}%04x at a peak of 100")
+    println(s"$what: bars for a tone of 1000 Hz: ${heights.mkString(" ")}")
+
+    val first = levels.indexOf(MusicPc.level(tone(1), 8)) // the first sample is silence
+    waitUntilMs(3000, levels.size >= first + tone.size - 1 + noise.size, s"only ${levels.size} samples have played")
+    checkLevels(first, tone.tail ++ noise, volume = 8, "both songs")
+    // The tone came over a good line: every block was asked for once, in order. So no byte was lost for want of time.
+    val good = pc.asked.takeWhile(_._1 == 0)
+    assert(good == (0 until 32).map((0, _)), s"$what: blocks asked for: $good")
+    for (at <- damaged.keys) assert(pc.asked.count(_ == at) >= 2, s"$what: block $at was not asked for again")
+    println(
+      s"$what: ${tone.size + noise.size} samples in order on the audio pin, ${damaged.size} damaged blocks replaced"
+    )
+  }
+
+  // The keys: pause, volume, seek, next, previous, choose, leave.
+  def checkMusicKeys(dut: BoardTop, what: String): Unit = {
+    val songs = Seq(200, 200, 20).zipWithIndex.map { case (blocks, i) => s"Song ${i + 1}" -> MusicPc.noise(blocks, i) }
+    val user = new MusicUser(dut, what, songs)
+    import user._
+    pc.running = true
+    waitUntilMs(1000, pc.asked.size >= 2, "the board has not asked for the list")
+    waitMs(150)
+    // Where in the song the levels are that follow number `from`. Random samples, so there is only one place.
+    def place(song: Int, from: Int, volume: Int, count: Int = 300): Int = {
+      waitUntilMs(1000, levels.size >= from + count, s"only ${levels.size} samples have played")
+      val at = songs(song)._2.map(MusicPc.level(_, volume)).indexOfSlice(levels.slice(from + 1, from + count - 1))
+      assert(at >= 0, s"$what: what plays is not in song ${song + 1}")
+      at
+    }
+    // After a key that starts somewhere else: lets the old samples in the audio FIFO (64 ms) play to their end. The
+    // new ones need more than 180 ms to arrive.
+    def jump(key: Int): Unit = {
+      keys(key)
+      waitMs(120)
+      levels.clear()
+    }
+
+    // Down, Up twice and Down leave the first song chosen; then the second one.
+    keys(down, up, up, down, down)
+    levels.clear()
+    keys(enter)
+    waitMs(400)
+    keys(space)
+    waitMs(100)
+    val stopped = levels.size
+    check("music_paused", "Paused", playing = Some(1), chosen = 1)
+    assert(levels.size == stopped, s"$what: it goes on during the pause")
+    val begin = levels.indexOf(MusicPc.level(songs(1)._2.head, 8))
+    checkLevels(begin, songs(1)._2.take(stopped - begin), volume = 8, "before the pause")
+    assert(stopped - begin > 800, s"$what: only ${stopped - begin} samples played before the pause")
+
+    // Four steps quieter, and on from the very next sample.
+    keys(Seq.fill(4)(minus): _*)
+    keys(space)
+    waitUntilMs(1000, levels.size > stopped + 500, "it does not go on after the pause")
+    checkLevels(stopped, songs(1)._2.slice(stopped - begin, stopped - begin + 500), volume = 4, "after the pause")
+    println(s"$what: paused after ${stopped - begin} samples, went on with the next one at half the volume")
+
+    // 5 seconds on, back, and back again, which is the start. The position jumps by 156 blocks, and plays on
+    // meanwhile.
+    val before = place(1, levels.size, 4)
+    jump(right)
+    val after = place(1, 0, 4)
+    assert(after > before + 155 * 256 && after < before + 156 * 256 + 4000, s"$what: Right went from $before to $after")
+    jump(left)
+    val back = place(1, 0, 4)
+    assert(back > before - 256 && back < before + 8000, s"$what: Left went from $after to $back")
+    jump(left)
+    val start = place(1, 0, 4)
+    assert(start == 0, s"$what: Left at $back went to $start, not to the start")
+    println(s"$what: Right and Left: $before, $after, $back, $start")
+
+    // Next, next round the end, previous round the start; the bar in the list follows.
+    for ((key, song) <- Seq((n, 2), (n, 0), (p, 2))) {
+      jump(key)
+      assert(place(song, 0, 4) == 0, s"$what: song ${song + 1} does not start at its start")
+    }
+    check("music_previous", "Playing", playing = Some(2), chosen = 2)
+
+    // Esc is seen when the picture is finished; then the shell clears the screen.
+    keys(esc)
+    val leaving = simTime()
+    waitUntilMs(60, dut.io.led.toInt == 0, "Esc has not ended the music")
+    println(f"$what: left ${(simTime() - leaving).toDouble / period / musicCyclesPerMs}%.1f ms after Esc")
+    waitMs(20)
+    lines.clear()
+    command("led 9")
+    assert(look(dut, cd).leds == 9, s"$what: after the music the shell does not run commands")
+    checkScreen("music_left", cursor = 2)
+    // Every block came at the first try: nothing asked for twice in a row.
+    assert(pc.asked.zip(pc.asked.tail).forall { case (a, b) => a != b }, s"$what: blocks were asked for again")
+    println(s"$what: every key tried")
+  }
+
   // From the shell to other programs and back, over the serial port.
   def checkBoot(dut: BoardTop, what: String): Unit = {
     val user = new ShellUser(dut, what)
@@ -1170,6 +1376,24 @@ object BoardTopSim extends App {
       checkTetrisTime(dut, s"unified layout, ${kind.name} core, tetris time")
       println(s"BoardTopSim tetris_time passed in the unified layout on the ${kind.name} core")
     }
+
+  def compileMusic() = compile(
+    "c/shell",
+    kind,
+    MemoryLayout.unified(),
+    cyclesPerMs = musicCyclesPerMs,
+    uartDivider = musicUartDivider,
+    audioDivider = musicAudioDivider
+  )
+  if (parts.contains("music")) compileMusic().doSim(seed = 42) { dut =>
+    checkMusic(dut, s"unified layout, ${kind.name} core, music")
+    println(s"BoardTopSim music passed in the unified layout on the ${kind.name} core")
+  }
+
+  if (parts.contains("music_keys")) compileMusic().doSim(seed = 42) { dut =>
+    checkMusicKeys(dut, s"unified layout, ${kind.name} core, music keys")
+    println(s"BoardTopSim music_keys passed in the unified layout on the ${kind.name} core")
+  }
 
   // 11. The bootloader.
   if (parts.contains("boot")) compile("c/shell", kind, MemoryLayout.unified()).doSim(seed = 42) { dut =>

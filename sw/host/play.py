@@ -24,8 +24,8 @@ BAUD = 115200  # fixed by the hardware (UartPort.baudrate)
 SILENCE = 0x80
 
 
-def convert(path, volume, start):
-    """The song at `path` as bytes: mono, SAMPLE_RATE per second, unsigned 8-bit."""
+def run_ffmpeg(path, output, start=0):
+    """Decodes the song at `path`: mono, SAMPLE_RATE per second, in the format that the options in `output` say."""
     if shutil.which("ffmpeg") is None:
         sys.exit(
             "找不到 ffmpeg。Windows: winget install ffmpeg（装完重新打开终端）；"
@@ -34,12 +34,18 @@ def convert(path, volume, start):
     cmd = ["ffmpeg", "-v", "error", "-nostdin"]
     if start > 0:
         cmd += ["-ss", str(start)]
-    cmd += ["-i", path, "-ac", "1", "-ar", str(SAMPLE_RATE), "-af", f"volume={volume}", "-f", "u8", "pipe:1"]
+    cmd += ["-i", str(path), "-ac", "1", "-ar", str(SAMPLE_RATE), *output, "pipe:1"]
     result = subprocess.run(cmd, stdout=subprocess.PIPE)
     if result.returncode != 0:
         sys.exit(f"ffmpeg 转换 {path} 失败（错误信息见上）")
+    return result.stdout
+
+
+def convert(path, volume, start):
+    """The song at `path` as bytes: mono, SAMPLE_RATE per second, unsigned 8-bit."""
+    samples = run_ffmpeg(path, ["-af", f"volume={volume}", "-f", "u8"], start)
     # A quarter of a second of silence at the end: the board keeps playing its last sample.
-    return result.stdout + bytes([SILENCE]) * (SAMPLE_RATE // 4)
+    return samples + bytes([SILENCE]) * (SAMPLE_RATE // 4)
 
 
 def preview(samples, path):

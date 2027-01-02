@@ -297,6 +297,7 @@ hw/
 │   │       ├── UartPortSim.scala        串口仿真：从引脚收发，看有没有丢字节、乱序
 │   │       ├── UartSerial.scala         仿真里的电脑一端：按位收发串口帧
 │   │       ├── UartLoader.scala         仿真里的 load.py：发 break，按 bootloader 的协议送程序
+│   │       ├── MusicPc.scala            仿真里的 music.py：按请求送歌，可以故意丢字节、改字节
 │   │       ├── BootSim.scala            bootloader 仿真：break 重启、装满 RAM、错误的长度和 CRC、传到一半断掉
 │   │       ├── AudioPwmSim.scala        音频仿真：逐拍比对模型，从引脚量脉宽还原出采样
 │   │       ├── AudioPwmModel.scala      AudioPwm 的逐拍参考模型
@@ -341,7 +342,7 @@ sw/                           跑在 miniCPU 上的程序
 ├── programs/                 上板运行的程序：fib.S（斐波那契）、echo.S（串口回显）、buttons.S（按键）、tone.S（音调）、
 │                             play.S（放电脑串口送来的歌）、led_halt.S（测停机）
 ├── host/                     电脑端脚本：play.py（把歌转成采样，通过串口送给 play.S）、
-│                             load.py（通过串口把程序送到板子上运行）
+│                             music.py（给 shell 的音乐播放器提供歌曲）、load.py（通过串口把程序送到板子上运行）
 ├── music/                    放歌用的音频文件，自己放进来，不提交
 ├── boot/                     统一布局的启动代码 boot.S（跳到 RAM，或者从串口收程序）
 ├── unified/                  统一布局的程序：led_halt、data（.rodata/.data）、copy_exec（写入指令再执行）、
@@ -350,6 +351,8 @@ sw/                           跑在 miniCPU 上的程序
 │                             keyboard.c（键盘打字，显示在屏幕上）、
 │                             shell.c（命令行，上板默认程序）
 ├── games/                    shell 里的游戏：snake.c（贪吃蛇）、tetris.c（俄罗斯方块）、game.c（共用的声音、随机数）
+├── player/                   shell 里的音乐播放器：stream.c（按块向电脑要歌、缓冲、放音）、spectrum.c（FFT 算音柱）、
+│                             music.c（界面和按键）
 ├── crt/                      C 运行时：crt0.S（启动代码）、board.c（串口当 stdin/stdout、延时、蜂鸣）、vga.c（屏幕当终端）、
 │                             keyboard.c（扫描码翻译成按键）、board.h（外设寄存器）
 └── build/                    make 的输出（不提交）
@@ -425,10 +428,12 @@ sbt "soc/runMain soc.BoardTopSim"             # 板级顶层跑 fib：拨不同�
                                               #   玩贪吃蛇：看着屏幕把蛇开到食物那里，再撞墙、重开、退出；
                                               #   玩俄罗斯方块：摆到消行为止，每个像素都和 TetrisModel 比对；
                                               #   再测下落和长按的时间、结束、重开、退出；
+                                              #   放歌：电脑晚开、传输中丢字节和错字节，音频引脚放出的采样仍然一个不差；
+                                              #   纯音只让对应的音柱升起；暂停、音量、快进、切歌、退出；
                                               #   从 shell 通过串口换成 hello、fib_table，再换回 shell
                                               #   可以加参数只跑一部分：single、pipeline、rv32i、fib_table、
                                               #   vga、keyboard、shell、shell_edit、shell_color、shell_time、snake、tetris、
-                                              #   tetris_time、boot，
+                                              #   tetris_time、music、music_keys、boot，
                                               #   工作目录变成 simWorkspace/parts_<参数>/，几部分可以同时跑
 ```
 
@@ -715,11 +720,12 @@ hex: beef 00C0FFEE neg: -42
 | `beep [频率 [毫秒]]` | 从音频口放一声，频率 0–4000 Hz（0 是静音），最长 10000 毫秒；不写就是 1000 Hz、200 毫秒。**先把音量调小** | `beep 440 500` |
 | `snake` | 贪吃蛇，见下文 | |
 | `tetris` | 俄罗斯方块，见下文 | |
+| `music` | 音乐播放器，放电脑里的歌，见下文 | |
 | `keys` | 显示键盘发来的扫描码，按 Esc 结束。最前面的 `f0 5a` 是松开回车。`[11, 422]` 表示收到了 11 位但不合格被丢掉，后面是最后 11 位的十六进制 | 按一下 `A`，显示 `1c f0 1c` |
 
 - 数字可以写十进制或 `0x` 开头的十六进制，地址必须是 4 的倍数。
 - 编辑：左右方向键、Home、End 移动光标，退格和 Delete 删字，上下方向键翻出最近 8 条命令，Esc 清空这一行。能收到 Ctrl 的键盘还可以用 Ctrl+C 放弃这一行。一行最多 77 个字符。
-- `poke` 什么都不拦：写到程序自己的地址（从 `0x00010000` 起约 25 KB，还有 RAM 末尾的栈）会把命令行弄坏，重新下载就恢复。`peek` 读键盘和串口的数据寄存器会取走一个字节。
+- `poke` 什么都不拦：写到程序自己的地址（从 `0x00010000` 起约 47 KB，还有 RAM 末尾的栈）会把命令行弄坏，重新下载就恢复。`peek` 读键盘和串口的数据寄存器会取走一个字节。
 - 加命令：在 [sw/c/shell.c](sw/c/shell.c) 里写一个函数，再在 `commands` 表里加一行。
 
 ### 板上操作（贪吃蛇）
@@ -755,6 +761,38 @@ hex: beef 00C0FFEE neg: -42
 - 一次消 1、2、3、4 行得 100、300、500、800 分，再乘以当前级数。按住下键每行 1 分，空格每行 2 分。分数也显示在数码管上（十进制），最高分记到断电或重新送程序为止。
 - 每消 10 行升一级。第 1 级每 800 毫秒落一行，第 12 级最快，70 毫秒一行。落地、消行和结束时音频口会响。
 - 代码在 [sw/games/tetris.c](sw/games/tetris.c)。
+
+### 板上操作（音乐播放器）
+
+歌在电脑上，通过串口送过来；选歌、暂停、快进、调音量都在板子上用键盘操作。不用重新综合，板子上已经是带 bootloader 的 shell 时，用 [load.py](#用串口换程序bootloader) 把 `c/shell` 再送一次就行。
+
+1. 准备和 play 程序相同：电脑上装好 ffmpeg 和 pyserial。耳机或有源音箱接音频口，**先把音量调小，耳机先不要戴上**。
+2. 在电脑上运行，后面写歌或者放歌的文件夹，最多 12 首：
+
+   ```sh
+   python sw/host/music.py COM3 sw/music                    # Windows
+   python sw/host/music.py /dev/ttyUSB0 a.mp3 b.flac        # Linux
+   ```
+
+3. 在板子的 shell 里敲 `music`，屏幕上出现歌单，按回车开始放。先做第 2 步还是第 3 步都行。
+
+| 按键 | 作用 |
+|---|---|
+| 上、下、回车 | 选歌、从头放选中的歌 |
+| 空格 | 暂停，再按一次继续 |
+| 左、右 | 后退、前进 5 秒 |
+| N、P | 下一首、上一首。一首放完自动放下一首，最后一首之后回到第一首 |
+| `+`（或 `=`）、`-` | 音量，0–16 级，开始时是 8 |
+| Esc | 回到命令行 |
+
+- 屏幕中间是 16 根音柱，从左到右是 62.5 Hz 到 4000 Hz，越高表示这个音高的声音越强，高两格是两倍。LED 是总音量，数码管左边 4 位是放到了几分几秒，右边 4 位是总长。
+- 音质和 play 程序一样，每秒 8000 个采样、8 位，大约是电话的音质。脚本会把每首歌放大到不失真的最大音量，音量只在板子上调。
+- 歌名取自文件名。屏幕的字符集里没有汉字，显示不了的字会去掉；全是汉字的就叫 `Song 1`、`Song 2`，想看到歌名就把文件改成拼音或英文名。
+- 显示 `Waiting for the PC`：检查脚本是不是在运行、串口号对不对。放到一半把脚本关掉，再打开后会从断的地方接着放。换了歌单，要按 Esc 退出再敲一次 `music`。
+- 用 usbipd-win 把板子接进 WSL 后会出现两个口，`/dev/ttyUSB0` 和 `/dev/ttyUSB1`，实测串口是 `/dev/ttyUSB1`。
+- 脚本运行时占着串口，`load.py` 和串口终端要等它关掉（Ctrl+C）才能用。
+
+工作方式：板子按编号要数据（第几首歌的第几块，一块 256 个采样），电脑只管回答，不记录放到了哪里。板子在 RAM 里存着约 2 秒，数据丢了或错了就重新要。协议写在 [stream.h](sw/player/stream.h) 开头；音柱是 CPU 用 128 点 FFT 算的，见 [spectrum.c](sw/player/spectrum.c)；界面在 [music.c](sw/player/music.c)。
 
 ## 热身项目：斐波那契计算器
 

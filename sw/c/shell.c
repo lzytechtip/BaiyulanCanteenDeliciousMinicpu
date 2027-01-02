@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "music.h"
 #include "snake.h"
 #include "tetris.h"
 
@@ -235,6 +236,13 @@ static void tetris(int count, char **args) {
   vga_clear();
 }
 
+static void music(int count, char **args) {
+  (void)count, (void)args;
+  music_play();
+  text_color();
+  vga_clear();
+}
+
 // Shows the bytes the keyboard sends, to find out what a key does. The first ones are from letting go of Enter.
 // Bits that came over the wires but made no byte, because the hardware dropped the frame, show as
 // [how many, the last 11 of them in hex].
@@ -290,6 +298,7 @@ static const struct command {
     {"beep", "[hz [ms]]", "play a tone, 1000 Hz for 200 ms", 0, 2, tone},
     {"snake", "", "a game: arrow keys, Space, Esc to leave", 0, 0, snake},
     {"tetris", "", "a game: arrow keys, Space, P, Esc to leave", 0, 0, tetris},
+    {"music", "", "play songs from the PC, Esc to leave", 0, 0, music},
     {"keys", "", "show the scan codes the keyboard sends", 0, 0, keys},
 };
 #define COMMANDS (sizeof commands / sizeof commands[0])

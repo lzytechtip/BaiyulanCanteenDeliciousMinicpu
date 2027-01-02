@@ -12,7 +12,7 @@
 #             c/                  C programs, linked like unified/ with the C runtime in crt/
 #                                 (startup code, serial port as stdin/stdout,
 #                                 VGA screen as a terminal, keyboard) and picolibc;
-#                                 the shell also gets the games in games/
+#                                 the shell also gets the games in games/ and the music player in player/
 #
 # For each <dir>/<name>.S (or c/<name>.c) the outputs go to build/<dir>/:
 #   <name>.elf    the linked program
@@ -44,7 +44,7 @@ UNIFIED_LDFLAGS := -nostdlib -nostartfiles -Wl,--no-warn-rwx-segments
 # C programs: rv32i, so multiplication and division are calls into libgcc. picolibc's printf and
 # scanf are the integer-only versions (no %f), which are about 12 KB smaller than the default ones.
 # --gc-sections drops the functions and data no one uses.
-C_CFLAGS  := -march=rv32i -mabi=ilp32 -Os -g -Wall -Wextra -ffunction-sections -fdata-sections -Icrt -Igames
+C_CFLAGS  := -march=rv32i -mabi=ilp32 -Os -g -Wall -Wextra -ffunction-sections -fdata-sections -Icrt -Igames -Iplayer
 C_LDFLAGS := -nostartfiles -Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,-T,link-unified.ld \
              -Wl,--defsym=vfprintf=__i_vfprintf -Wl,--defsym=vfscanf=__i_vfscanf
 CRT       := crt/crt0.S crt/board.c crt/vga.c crt/keyboard.c
@@ -73,10 +73,10 @@ build/c/%.elf: c/%.c $(CRT) crt/board.h link-unified.ld
 	@mkdir -p $(@D)
 	$(CC) $(C_CFLAGS) $(C_LDFLAGS) -o $@ $(CRT) $< $(EXTRA)
 
-# The shell's games.
-GAMES := games/game.c games/snake.c games/tetris.c
-build/c/shell.elf: EXTRA := $(GAMES)
-build/c/shell.elf: $(GAMES) $(GAMES:.c=.h)
+# The shell's games and its music player.
+SHELL_PARTS := games/game.c games/snake.c games/tetris.c player/stream.c player/spectrum.c player/music.c
+build/c/shell.elf: EXTRA := $(SHELL_PARTS)
+build/c/shell.elf: $(SHELL_PARTS) $(SHELL_PARTS:.c=.h)
 
 # od prints each 4-byte group as a number in the host's byte order. RISC-V and x86 are both
 # little endian, so the numbers are exactly the instruction words.

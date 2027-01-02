@@ -55,7 +55,7 @@ def find_image(name):
             raise LoadError(f"编译 {name} 失败（错误信息见上）")
     elif not path.is_file():
         raise LoadError(f"找不到 {path}：这台电脑上没有 make，先在 WSL 里运行 make -C sw build/{name}.hex")
-    elif path.stat().st_mtime < max(f.stat().st_mtime for f in [source, *SW.glob("crt/*"), *SW.glob("games/*")]):
+    elif path.stat().st_mtime < max(f.stat().st_mtime for f in [source, *SW.glob("crt/*"), *SW.glob("games/*"), *SW.glob("player/*")]):
         print(f"注意：{source.name} 或它用到的文件比编译好的程序新，送到板子上的是旧的。先在 WSL 里运行 make -C sw build/{name}.hex")
     return path
 
