@@ -7,7 +7,6 @@
 \definecolor{SocTeal}{HTML}{006A69}
 \definecolor{SocMist}{HTML}{E9F4F3}
 \definecolor{SocRust}{HTML}{A14319}
-\newcommand{\soch}[1]{\par\smallskip\noindent{\bfseries\color{SocTeal}#1}\par\nobreak}
 \newcommand{\soccap}[1]{\par\smallskip{\centering\small\color{SocInk}#1\par}\medskip}
 \newcommand{\socfigname}[2]{\refstepcounter{figure}\label{fig:soc-#1}\soccap{图~\thefigure\quad #2}}
 \newcommand{\soctabname}[2]{\refstepcounter{table}\label{tab:soc-#1}\soccap{表~\thetable\quad #2}}
@@ -97,9 +96,12 @@ CPU 只会读写地址，所以我们给每个外设分配了地址，程序像�
 存储器有两种接法。跑基础测试时和课程模板一样，指令和数据各 4 KB，都从地址 0 开始。
 跑 C 程序时换成一块 64 KB 的 RAM，代码和数据放在一起，从 \texttt{00010000} 开始。
 
-这块 RAM 有个麻烦：CPU 给出地址后，当拍就要拿到数据，而 FPGA 里的块 RAM 要等到时钟沿才输出。
-我们不想为此改 CPU，就让 RAM 在时钟的下降沿工作：前半拍送地址，后半拍拿数据，在 CPU 看来还是当拍就有。
-代价是地址必须在半拍（20 ns）内准备好。
+64 KB 用 LUT 搭放不下，只能用 FPGA 里专门的块 RAM。但 CPU 给出地址后，当拍就要拿到数据，而块 RAM 要等到时钟沿才开始读。
+常见的做法是改流水线，提前把下一个地址送给 RAM，让它和 CPU 用同一个上升沿。
+我们选了改动更小的办法：CPU 不动，让 RAM 在下降沿工作，前半拍送地址，后半拍拿数据，在 CPU 看来还是当拍就有。
+
+这样做的好处是几种核的接口都不用变，只改存储器这一处。代价是一拍被分成两半，地址和数据各自只有半拍的时间，频率不容易提高。
+现在是 25 MHz，半拍有 20 ns，所以我们觉得这样换是合适的；以后要提高频率，就得改成前一种做法。
 
 \subsection{不用 Vivado 也能换程序}
 程序原本写死在比特流里，改一行代码就得重新综合一遍，很费时间。所以我们写了一个 bootloader（\path{sw/boot/boot.S}），
@@ -137,7 +139,7 @@ CPU 只会读写地址，所以我们给每个外设分配了地址，程序像�
 写报告时我们把 SoC 的仿真全部重跑了一遍，都通过了，输出在 \path{report/soc/evidence.txt}。
 
 \subsection{上板}
-综合和下载用自己写的 Tcl 脚本完成，在 \path{hw/vivado/soc/}。最先上板的是单周期核，跑斐波那契程序，
+综合、实现和下载都在 Vivado 图形界面里完成。最先上板的是单周期核，跑斐波那契程序，
 拨开关，数码管就显示对应的结果。之后换成 A3 流水线核，一个一个加外设。板上试过的有：
 
 \socboxstart
@@ -156,27 +158,8 @@ VGA 和键盘 & 命令行和贪吃蛇都能正常使用\\
 \soctabname{board}{板上实测。}
 \socboxend
 
-加完 VGA 时，整个设计用了 31\% 的 LUT，时序余量 16.8 ns。
-
-\subsection{踩过的坑}
-\soch{开关和 LED 接反了}
-我们一开始照着板子上印的编号写引脚约束，结果顺序和官方文件正好相反。之后的引脚都以官方的 \texttt{EGo1.xdc} 为准。
-
-\soch{键盘的键码和网上查到的不一样}
-网上常见的是第二套扫描码，但板上按 Caps Lock 收到 \texttt{14}，按 F1 收到 \texttt{07}，都对不上。
-把收到的字节显示在数码管上对照之后，才发现板子发的是第三套。
-
-\soch{收不到 Shift 松开的信号}
-单独按一下 Shift，程序收不到它松开的信号。我们不确定是键盘没发，还是硬件弄丢了，就加了一个寄存器，把线上收到的每一位都记下来。
-结果线上什么都没有，是板子上负责转换键盘信号的芯片没有发。这个芯片我们改不了，只能在程序里绕开：收到松开信号之前，Shift 只管紧接着的一个键。
-
-\subsection{还没解决的问题}
-\begin{itemize}
-\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
-\item Ctrl 键用不了，也是因为板子没有发它的信号。我们只试过一个键盘，不确定换一个会不会好。
-\item 程序如果改写紧跟在后面的 1 到 3 条指令，流水线执行的还是旧指令。先写完再跳过去执行就没问题。
-\item 带硬件乘除法的 A5 还没接进来，C 程序里的乘除法还是用软件算的，比较慢。
-\end{itemize}
+整个设计用了 8\% 的 LUT 和 39\% 的块 RAM，实现后的时序余量是 12.1 ns，满足 25 MHz 的要求。
+RAM 还是 16 KB、用 LUT 搭的时候，LUT 要占 31\%；换成 64 KB 的块 RAM 后，容量大了，LUT 反而省了很多。
 
 \subsection{怎么复现}
 在仓库根目录运行：
@@ -186,9 +169,10 @@ sbt "soc/runMain soc.SocSim"                    # 其他仿真换个名字就行
 sbt "soc/runMain soc.BoardTopSim rv32i"         # 整块板子的仿真
 sbt "soc/runMain soc.BoardTopVerilog single"    # 生成 Verilog：单周期核，fib
 sbt "soc/runMain soc.BoardTopVerilog unified"   # 生成 Verilog：流水线核，命令行
-vivado -mode batch -source hw/vivado/soc/build.tcl
-vivado -mode batch -source hw/vivado/soc/program.tcl
 \end{verbatim}
 }
-\noindent 我们用的是 WSL、JDK 17、Verilator 5.032 和 RISC-V GCC 15.2.0，还没试过课程要求的 JDK 21。安装方法见 \texttt{README.md}。
+\noindent 上板时打开 Vivado，新建 RTL 工程，器件选 \texttt{xc7a35tcsg324-1}，加入 \path{hw/gen/soc/BoardTop.v} 和引脚约束 \path{hw/vivado/soc/BoardTop.xdc}。
+然后依次点 Run Synthesis、Run Implementation、Generate Bitstream，最后在 Hardware Manager 里连上板子，点 Program Device 下载。
+
+我们用的是 WSL、JDK 17、Verilator 5.032 和 RISC-V GCC 15.2.0，还没试过课程要求的 JDK 21。安装方法见 \texttt{README.md}。
 \par\endgroup
